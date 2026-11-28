@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://claimbridge.dev/schemas/pii-airlock.schema.json",
+  "title": "PIIAirlockOutput",
+  "description": "On-device semantic PII airlock detection and substitution schema.",
+  "type": "object",
+  "required": [
+    "redactedText",
+    "entities",
+    "piiMap",
+    "confidenceScore",
+    "requiresManualReview"
+  ],
+  "properties": {
+    "redactedText": {
+      "type": "string",
+      "description": "The field observation note with all identified PII replaced with deterministic tokens like [POLICYHOLDER_1], [ADDRESS_1]."
+    },
+    "entities": {
+      "type": "array",
+      "description": "Extracted PII entity references.",
+      "items": {
+        "type": "object",
+        "required": ["originalValue", "token", "entityType"],
+        "properties": {
+          "originalValue": {
+            "type": "string",
+            "description": "The raw plaintext PII string extracted on-device."
+          },
+          "token": {
+            "type": "string",
+            "pattern": "^\\[[A-Z0-9_]+\\]$",
+            "description": "The deterministic token used in redactedText, e.g., [POLICYHOLDER_1]."
+          },
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "POLICYHOLDER",
+              "ADDRESS",
+              "POLICY_ID",
+              "PHONE",
+              "EMAIL",
+              "FINANCIAL",
+              "OTHER"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "piiMap": {
+      "type": "object",
+      "description": "Key-value mapping of token to originalValue to be client-side encrypted into the vault.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "confidenceScore": {
+      "type": "number",
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "description": "Confidence of on-device semantic recognition."
+    },
+    "requiresManualReview": {
+      "type": "boolean",
+      "description": "True if ambiguous spans were found; enforces fail-closed human review."
+    }
+  },
+  "additionalProperties": false
+}

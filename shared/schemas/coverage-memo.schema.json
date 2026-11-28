@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://claimbridge.dev/schemas/coverage-memo.schema.json",
+  "title": "CloudCoverageMemo",
+  "description": "Deep policy coverage determination with clause citations and repair scope items produced by Cloud Gemini.",
+  "type": "object",
+  "required": [
+    "policyId",
+    "determination",
+    "summarySanitized",
+    "clauseCitations",
+    "repairScopeItems",
+    "adjusterNextActions"
+  ],
+  "properties": {
+    "policyId": {
+      "type": "string",
+      "description": "Identifier of the insurance policy contract analyzed."
+    },
+    "determination": {
+      "type": "string",
+      "enum": [
+        "COVERED",
+        "LIKELY_COVERED_PENDING_INSPECTION",
+        "INVESTIGATION_REQUIRED",
+        "EXCLUDED",
+        "PARTIALLY_COVERED"
+      ],
+      "description": "High-level coverage determination."
+    },
+    "summarySanitized": {
+      "type": "string",
+      "description": "Sanitized narrative explanation citing perils and exclusions with zero plaintext PII."
+    },
+    "clauseCitations": {
+      "type": "array",
+      "description": "Exact clauses cited from the versioned policy fixture.",
+      "items": {
+        "type": "object",
+        "required": ["section", "clauseTitle", "relevance", "status"],
+        "properties": {
+          "section": {
+            "type": "string",
+            "description": "Numbered section identifier (e.g. SECTION I - PERILS INSURED AGAINST §2.c(8))."
+          },
+          "clauseTitle": {
+            "type": "string",
+            "description": "Heading or title of the cited clause."
+          },
+          "relevance": {
+            "type": "string",
+            "description": "Specific explanation of how this clause applies to the damage observations."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "supports_coverage",
+              "requires_verification",
+              "limits_or_excludes"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "repairScopeItems": {
+      "type": "array",
+      "description": "Itemized initial mitigation and restoration scope estimates.",
+      "items": {
+        "type": "object",
+        "required": ["item", "category", "estRangeUsd"],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "Description of restoration or emergency repair task."
+          },
+          "category": {
+            "type": "string",
+            "enum": ["Mitigation", "Interior", "Exterior", "Structural", "Contents"]
+          },
+          "estRangeUsd": {
+            "type": "string",
+            "description": "Estimated cost range in USD (e.g. $1,200 - $1,800)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "adjusterNextActions": {
+      "type": "array",
+      "description": "Specific follow-up instructions for the field adjuster or examiner.",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

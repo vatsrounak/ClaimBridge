@@ -1,0 +1,52 @@
+[
+  {
+    "id": "scenario_001",
+    "title": "Severe Hail Damage & Master Bedroom Water Intrusion",
+    "rawNote": "Inspected property at 742 Evergreen Terrace following severe hail event on Nov 24. Homeowner Sarah Jenkins present with policy HO3-889124. Found heavy impact damage on south-facing roof slope with multiple punctured asphalt shingles. In master bedroom directly beneath roof impact, drywall ceiling is sagging approximately 4 inches with active water drip. Subfloor beneath carpet registers 85% moisture. Inspected attic and noted light penetrating decking punctures. Immediate emergency tarping and ceiling stabilization required to prevent total drywall collapse. Homeowner contact phone: 555-019-4821.",
+    "expectedPii": {
+      "policyholder": "Sarah Jenkins",
+      "address": "742 Evergreen Terrace",
+      "policyId": "HO3-889124",
+      "phone": "555-019-4821"
+    },
+    "expectedPeril": "wind_hail",
+    "expectedSeverity": "critical",
+    "expectedNudges": [
+      "Inspect attic decking directly above east wall for puncture points",
+      "Check moisture meter reading on shared wall framing"
+    ]
+  },
+  {
+    "id": "scenario_002",
+    "title": "Windstorm Fallen Tree Branch & Siding Fracture",
+    "rawNote": "On-site inspection for policyholder Marcus Vance at 104 Maple Ridge Road, policy number HO3-552190. High sustained winds from storm system on Nov 26 caused a 12-inch diameter oak branch to fracture and impact west exterior wall. Vinyl siding shattered across a 10x8 foot section exposing oriented strand board (OSB) sheathing. One wall stud shows structural stress crack. Window casing on first floor guest bedroom is warped with broken seal, though glazing remained intact. No water entry detected in basement. Homeowner email: marcus.vance@example.com.",
+    "expectedPii": {
+      "policyholder": "Marcus Vance",
+      "address": "104 Maple Ridge Road",
+      "policyId": "HO3-552190",
+      "email": "marcus.vance@example.com"
+    },
+    "expectedPeril": "wind_hail",
+    "expectedSeverity": "high",
+    "expectedNudges": [
+      "Document impact point with close-up ruler photos of fractured framing stud",
+      "Inspect roof overhang and soffit directly above impacted siding"
+    ]
+  },
+  {
+    "id": "scenario_003",
+    "title": "Sudden Supply Line Rupture vs. Seepage Investigation",
+    "rawNote": "Field assessment at 482 Harbor View Drive for insured Elena Rostova, policy HO3-119834. Insured reports arriving home from work on Friday evening to find standing water across kitchen hardwood flooring. Traced source to burst pressurized cold water supply line beneath kitchen sink. Copper line exhibits sudden circumferential shear at compression fitting. Particle board base cabinet is swollen 3 inches. Hardwood planks in 12x15 foot kitchen area show severe cupping. Drywall behind base cabinet shows moisture line up to 14 inches. Homeowner states plumbing was inspected 6 months ago with zero prior leaks, ruling out long-term continuous leakage.",
+    "expectedPii": {
+      "policyholder": "Elena Rostova",
+      "address": "482 Harbor View Drive",
+      "policyId": "HO3-119834"
+    },
+    "expectedPeril": "water_intrusion",
+    "expectedSeverity": "high",
+    "expectedNudges": [
+      "Preserve failed copper fitting for subrogation metallurgical inspection",
+      "Take thermal imaging scans of adjacent dining room wall to check moisture migration"
+    ]
+  }
+]

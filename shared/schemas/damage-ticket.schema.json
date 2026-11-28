@@ -1,0 +1,70 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://claimbridge.dev/schemas/damage-ticket.schema.json",
+  "title": "FieldDamageTicket",
+  "description": "Structured damage ticket and on-site missing-evidence nudges produced by iOS hybrid triage.",
+  "type": "object",
+  "required": [
+    "perilCategory",
+    "severity",
+    "affectedAreas",
+    "missingEvidenceNudges",
+    "estimatedUrgencyHours"
+  ],
+  "properties": {
+    "perilCategory": {
+      "type": "string",
+      "enum": [
+        "wind_hail",
+        "water_intrusion",
+        "fire_smoke",
+        "structural",
+        "vandalism_theft",
+        "other"
+      ],
+      "description": "Primary peril category identified from physical damage observations."
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["critical", "high", "moderate", "low"],
+      "description": "Assessed physical damage severity."
+    },
+    "affectedAreas": {
+      "type": "array",
+      "description": "Specific rooms and structural elements affected.",
+      "items": {
+        "type": "object",
+        "required": ["room", "element", "observation"],
+        "properties": {
+          "room": {
+            "type": "string",
+            "description": "Name of room or structural exterior (e.g. Master Bedroom, Roof Exterior, Basement)."
+          },
+          "element": {
+            "type": "string",
+            "description": "Building element damaged (e.g. Drywall, Asphalt Shingle, Floor Joist)."
+          },
+          "observation": {
+            "type": "string",
+            "description": "Field observation detail (e.g. 4-inch sag with active water dripping)."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "missingEvidenceNudges": {
+      "type": "array",
+      "description": "Actionable recommendations for evidence the adjuster must capture before leaving the site.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "estimatedUrgencyHours": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 168,
+      "description": "Recommended hours within which mitigation must occur to prevent secondary damage."
+    }
+  },
+  "additionalProperties": false
+}

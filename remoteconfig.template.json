@@ -1,0 +1,40 @@
+{
+  "parameters": {
+    "routing_field_triage_mode": {
+      "defaultValue": {
+        "value": "prefer_on_device"
+      },
+      "description": "Dynamic hybrid triage routing policy across iOS and Web (prefer_on_device vs prefer_in_cloud).",
+      "valueType": "STRING"
+    },
+    "enforce_local_pii_airlock": {
+      "defaultValue": {
+        "value": "true"
+      },
+      "description": "Strict policy lock forbidding cloud fallback for Stage 1 raw PII redaction.",
+      "valueType": "BOOLEAN"
+    },
+    "cloud_synthesis_model": {
+      "defaultValue": {
+        "value": "gemini-3.8-flash"
+      },
+      "description": "Google Cloud Gemini model ID for long-context HO-3 policy cross-examination.",
+      "valueType": "STRING"
+    },
+    "cloud_fallback_model": {
+      "defaultValue": {
+        "value": "gemini-3.8-flash"
+      },
+      "description": "Fast fallback model for devices without on-device Gemini Nano capabilities.",
+      "valueType": "STRING"
+    },
+    "cloud_escalation_char_threshold": {
+      "defaultValue": {
+        "value": "6000"
+      },
+      "description": "Character threshold exceeding on-device context windows, routing long inputs to cloud.",
+      "valueType": "NUMBER"
+    }
+  },
+  "parameterGroups": {}
+}
