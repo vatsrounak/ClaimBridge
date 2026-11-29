@@ -19,6 +19,12 @@ export type InferenceSource =
   | 'IN_CLOUD'
   | 'LOCAL_DETERMINISTIC_FALLBACK';
 
+export type RequestedInferenceMode =
+  | 'ONLY_ON_DEVICE'
+  | 'PREFER_ON_DEVICE'
+  | 'PREFER_IN_CLOUD'
+  | 'ONLY_IN_CLOUD';
+
 export interface AiProvenance {
   platform: 'ios' | 'web';
   inferenceSource: InferenceSource;
@@ -26,6 +32,29 @@ export interface AiProvenance {
   latencyMs: number;
   bytesSentToCloud: number;
   inputTokensApprox?: number;
+}
+
+export type PiiEntityType =
+  | 'POLICYHOLDER'
+  | 'ADDRESS'
+  | 'POLICY_ID'
+  | 'PHONE'
+  | 'EMAIL'
+  | 'FINANCIAL'
+  | 'OTHER';
+
+export interface PiiAirlockEntity {
+  originalValue: string;
+  token: string;
+  entityType: PiiEntityType;
+}
+
+export interface PiiAirlockOutput {
+  redactedText: string;
+  entities: PiiAirlockEntity[];
+  piiMap: Record<string, string>;
+  confidenceScore: number;
+  requiresManualReview: boolean;
 }
 
 export interface EncryptedPiiVault {
@@ -67,6 +96,7 @@ export interface ClauseCitation {
   clauseTitle: string;
   relevance: string;
   status: 'supports_coverage' | 'requires_verification' | 'limits_or_excludes';
+  verificationStatus?: 'VERIFIED' | 'UNVERIFIED_CITATION';
 }
 
 export interface RepairScopeItem {
@@ -99,6 +129,8 @@ export interface Claim {
   updatedAt: string;
   status: ClaimStatus;
   sanitizedNote: string;
+  airlockVerified: boolean;
+  requiresManualReview?: boolean;
   encryptedPiiVault: EncryptedPiiVault;
   fieldTriage?: FieldDamageTicket;
   deskTriage?: DeskTriageSummary;
@@ -110,7 +142,7 @@ export interface TelemetryEvent {
   timestamp: string;
   platform: 'ios' | 'web';
   stage: 'airlock' | 'desk_triage' | 'policy_synthesis';
-  requestedMode: 'ONLY_ON_DEVICE' | 'PREFER_ON_DEVICE' | 'ONLY_IN_CLOUD';
+  requestedMode: RequestedInferenceMode;
   actualInferenceSource: InferenceSource;
   modelLabel: string;
   latencyMs: number;

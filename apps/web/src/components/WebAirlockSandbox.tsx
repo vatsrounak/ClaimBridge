@@ -7,6 +7,7 @@ import {
   Sparkles,
   ArrowRight,
   CheckCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   runWebAirlock,
@@ -17,7 +18,12 @@ import {
   decryptPiiVault,
   rehydrateText,
 } from '../crypto/piiVault.ts';
-import { Claim, EncryptedPiiVault } from '../types.ts';
+import type {
+  AiProvenance,
+  Claim,
+  EncryptedPiiVault,
+  TelemetryEvent,
+} from '../types.ts';
 
 const SAMPLE_FIELD_NOTES = [
   {
@@ -40,7 +46,7 @@ const SAMPLE_FIELD_NOTES = [
 interface WebAirlockSandboxProps {
   passphrase: string;
   onPromoteClaim: (claim: Claim) => void;
-  onRecordTelemetry: (event: any) => void;
+  onRecordTelemetry: (event: TelemetryEvent) => void;
 }
 
 export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
@@ -52,10 +58,12 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
   const [isNanoAvailable, setIsNanoAvailable] = useState<boolean>(false);
   const [isRunning, setIsRunning] = useState<boolean>(false);
 
-  // Results
   const [redactedText, setRedactedText] = useState<string | null>(null);
   const [extractedMap, setExtractedMap] = useState<Record<string, string> | null>(null);
   const [vault, setVault] = useState<EncryptedPiiVault | null>(null);
+  const [airlockProvenance, setAirlockProvenance] = useState<AiProvenance | null>(null);
+  const [requiresManualReview, setRequiresManualReview] = useState<boolean>(false);
+  const [manualReviewConfirmed, setManualReviewConfirmed] = useState<boolean>(false);
   const [rehydratedOutput, setRehydratedOutput] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'redacted' | 'map' | 'vault' | 'rehydrate'>('redacted');
   const [testPassphrase, setTestPassphrase] = useState<string>(passphrase);
@@ -70,23 +78,25 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
     setRedactedText(null);
     setExtractedMap(null);
     setVault(null);
+    setAirlockProvenance(null);
+    setRequiresManualReview(false);
+    setManualReviewConfirmed(false);
     setRehydratedOutput(null);
     setDecryptError(null);
 
     try {
-      // 1. Run On-Device Privacy Airlock
       const airlockResult = await runWebAirlock(inputText);
       setRedactedText(airlockResult.redactedText);
       setExtractedMap(airlockResult.piiMap);
+      setAirlockProvenance(airlockResult.provenance);
+      setRequiresManualReview(airlockResult.requiresManualReview);
 
-      // 2. Encrypt PII Vault using PBKDF2 + AES-GCM
       const encryptedVault = await encryptPiiMap(
         airlockResult.piiMap,
         passphrase || 'STORM-2026-VAULT'
       );
       setVault(encryptedVault);
 
-      // 3. Record Telemetry Event
       onRecordTelemetry({
         id: `tel_${Date.now()}`,
         timestamp: new Date().toISOString(),
@@ -99,7 +109,7 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
         bytesSentToCloud: 0,
         piiEntitiesShielded: Object.keys(airlockResult.piiMap).length,
       });
-    } catch (err: any) {
+    } catch (err) {
       console.error('Airlock failed:', err);
     } finally {
       setIsRunning(false);
@@ -121,8 +131,15 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
     }
   };
 
+  const canPromote = Boolean(
+    redactedText &&
+      vault &&
+      airlockProvenance &&
+      (!requiresManualReview || manualReviewConfirmed)
+  );
+
   const handlePromoteToQueue = () => {
-    if (!redactedText || !vault) return;
+    if (!canPromote || !redactedText || !vault || !airlockProvenance) return;
     const newClaimId = `clm_web_${Date.now().toString().slice(-6)}`;
     const newClaim: Claim = {
       claimId: newClaimId,
@@ -133,6 +150,8 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
       updatedAt: new Date().toISOString(),
       status: 'triaged_offline',
       sanitizedNote: redactedText,
+      airlockVerified: !requiresManualReview || manualReviewConfirmed,
+      requiresManualReview,
       encryptedPiiVault: vault,
       fieldTriage: {
         perilCategory: 'wind_hail',
@@ -141,7 +160,7 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
           {
             room: 'Exterior Structure',
             element: 'Roof & Siding Assembly',
-            observation: 'Storm-related impact observed during on-device inspection.',
+            observation: 'Captured via Web Airlock Sandbox; ready for desk triage.',
           },
         ],
         missingEvidenceNudges: [
@@ -149,13 +168,7 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
           'Document boundary perimeter fence line damage',
         ],
         estimatedUrgencyHours: 24,
-        aiProvenance: {
-          platform: 'web',
-          inferenceSource: isNanoAvailable ? 'ON_DEVICE' : 'LOCAL_DETERMINISTIC_FALLBACK',
-          modelLabel: isNanoAvailable ? 'Chrome Gemini Nano' : 'Deterministic Local Sanitizer',
-          latencyMs: 120,
-          bytesSentToCloud: 0,
-        },
+        aiProvenance: airlockProvenance,
       },
     };
 
@@ -164,7 +177,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
 
   return (
     <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-5xl mx-auto">
-      {/* Overview Banner */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg">
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-3">
@@ -188,15 +200,14 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
                 Chrome Gemini Nano Active
               </span>
             ) : (
-              <span className="px-3 py-1 rounded-full text-xs font-medium bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 flex items-center gap-1.5">
-                <CheckCircle className="w-3.5 h-3.5 text-cyan-400" />
-                Deterministic Local Sanitizer (Fail-Closed)
+              <span className="px-3 py-1 rounded-full text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+                Local Deterministic Fallback (Manual Review Required)
               </span>
             )}
           </div>
         </div>
 
-        {/* Preset Sample Buttons */}
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <span className="text-xs text-slate-400 font-medium">Load Synthetic Sample:</span>
           {SAMPLE_FIELD_NOTES.map((sample, idx) => (
@@ -211,7 +222,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
         </div>
       </div>
 
-      {/* Editor & Execution Panel */}
       <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
         <div className="flex items-center justify-between">
           <label className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
@@ -246,7 +256,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
         </div>
       </div>
 
-      {/* Results Workspace */}
       {vault && (
         <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
@@ -257,7 +266,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
               </h2>
             </div>
 
-            {/* Navigation Tabs */}
             <div className="flex items-center bg-slate-950 border border-slate-800 rounded-lg p-1">
               <button
                 onClick={() => setActiveTab('redacted')}
@@ -302,19 +310,38 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
             </div>
           </div>
 
-          {/* Tab 1: Sanitized Text */}
+          {requiresManualReview && (
+            <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                <span>Fail-Closed Privacy Gate: Manual Review Required Before Queue Promotion</span>
+              </div>
+              <p className="text-[11px] text-amber-200/80 leading-relaxed">
+                Deterministic pattern matching alone cannot guarantee zero PII leakage on arbitrary text. Review the sanitized text above and confirm no homeowner PII remains before promoting this claim.
+              </p>
+              <label className="flex items-center gap-2 text-xs text-white cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={manualReviewConfirmed}
+                  onChange={(e) => setManualReviewConfirmed(e.target.checked)}
+                  className="rounded border-amber-500/50 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+                />
+                <span>I confirm the sanitized text contains zero unredacted homeowner PII.</span>
+              </label>
+            </div>
+          )}
+
           {activeTab === 'redacted' && (
             <div className="space-y-3">
               <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 leading-relaxed font-sans">
                 {redactedText}
               </div>
               <p className="text-[11px] text-slate-400">
-                All PII has been replaced with non-invertible tokens. This text is safe for cloud storage or model synthesis.
+                Inference source: <code className="text-cyan-300">{airlockProvenance?.inferenceSource}</code> ({airlockProvenance?.modelLabel}, {airlockProvenance?.latencyMs} ms, 0 B sent to cloud).
               </p>
             </div>
           )}
 
-          {/* Tab 2: PII Map */}
           {activeTab === 'map' && extractedMap && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -331,7 +358,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
             </div>
           )}
 
-          {/* Tab 3: Encrypted Vault Wire Representation */}
           {activeTab === 'vault' && (
             <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 space-y-2 font-mono text-[11px]">
               <div>
@@ -353,7 +379,6 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
             </div>
           )}
 
-          {/* Tab 4: In-Memory Rehydration Test */}
           {activeTab === 'rehydrate' && (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
@@ -387,11 +412,11 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
             </div>
           )}
 
-          {/* Promote to Queue Button */}
           <div className="pt-3 border-t border-slate-800 flex justify-end">
             <button
               onClick={handlePromoteToQueue}
-              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 flex items-center gap-2"
+              disabled={!canPromote}
+              className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
             >
               <span>Promote to Active Claims Queue</span>
               <ArrowRight className="w-3.5 h-3.5" />

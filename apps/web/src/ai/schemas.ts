@@ -1,7 +1,63 @@
 /**
  * JSON schemas for Chrome Prompt API (responseConstraint) and Cloud Gemini (responseSchema).
- * Synchronized with shared/schemas/.
+ * Synchronized with shared/schemas/*.json (Draft-07).
  */
+
+export const PII_AIRLOCK_SCHEMA = {
+  type: 'object',
+  required: [
+    'redactedText',
+    'entities',
+    'piiMap',
+    'confidenceScore',
+    'requiresManualReview',
+  ],
+  properties: {
+    redactedText: {
+      type: 'string',
+      description:
+        'The field observation note with all identified PII replaced with deterministic tokens like [POLICYHOLDER_1], [ADDRESS_1].',
+    },
+    entities: {
+      type: 'array',
+      description: 'Extracted PII entity references.',
+      items: {
+        type: 'object',
+        required: ['originalValue', 'token', 'entityType'],
+        properties: {
+          originalValue: { type: 'string' },
+          token: { type: 'string', pattern: '^\\[[A-Z0-9_]+\\]$' },
+          entityType: {
+            type: 'string',
+            enum: [
+              'POLICYHOLDER',
+              'ADDRESS',
+              'POLICY_ID',
+              'PHONE',
+              'EMAIL',
+              'FINANCIAL',
+              'OTHER',
+            ],
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+    piiMap: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+    },
+    confidenceScore: {
+      type: 'number',
+      minimum: 0.0,
+      maximum: 1.0,
+    },
+    requiresManualReview: {
+      type: 'boolean',
+    },
+  },
+  additionalProperties: false,
+} as const;
 
 export const DAMAGE_TICKET_SCHEMA = {
   type: 'object',
@@ -14,14 +70,14 @@ export const DAMAGE_TICKET_SCHEMA = {
         'fire_smoke',
         'structural',
         'vandalism_theft',
-        'other'
+        'other',
       ],
-      description: 'Primary peril category identified from physical damage.'
+      description: 'Primary peril category identified from physical damage.',
     },
     severity: {
       type: 'string',
       enum: ['critical', 'high', 'moderate', 'low'],
-      description: 'Damage severity level.'
+      description: 'Damage severity level.',
     },
     affectedAreas: {
       type: 'array',
@@ -30,57 +86,65 @@ export const DAMAGE_TICKET_SCHEMA = {
         properties: {
           room: { type: 'string' },
           element: { type: 'string' },
-          observation: { type: 'string' }
+          observation: { type: 'string' },
         },
-        required: ['room', 'element', 'observation']
-      }
+        required: ['room', 'element', 'observation'],
+        additionalProperties: false,
+      },
     },
     missingEvidenceNudges: {
       type: 'array',
       items: { type: 'string' },
-      description: 'Recommendations for evidence to collect before leaving site.'
+      description: 'Recommendations for evidence to collect before leaving site.',
     },
     estimatedUrgencyHours: {
       type: 'integer',
-      description: 'Hours within which mitigation should occur.'
-    }
+      minimum: 1,
+      maximum: 168,
+      description: 'Hours within which mitigation should occur.',
+    },
   },
   required: [
     'perilCategory',
     'severity',
     'affectedAreas',
     'missingEvidenceNudges',
-    'estimatedUrgencyHours'
-  ]
-};
+    'estimatedUrgencyHours',
+  ],
+  additionalProperties: false,
+} as const;
 
 export const DESK_TRIAGE_SCHEMA = {
   type: 'object',
   properties: {
     oneLineBrief: {
       type: 'string',
-      description: 'Concise 1-sentence summary of property damage and urgency.'
+      maxLength: 200,
+      description: 'Concise 1-sentence summary of property damage and urgency.',
     },
     priorityScore: {
       type: 'integer',
-      description: 'Urgency rating from 0 to 100.'
+      minimum: 0,
+      maximum: 100,
+      description: 'Urgency rating from 0 to 100.',
     },
     recommendedPolicyId: {
       type: 'string',
-      description: 'Policy form identifier (e.g. policy-ho3-standard).'
+      description: 'Policy form identifier (e.g. policy-ho3-standard).',
     },
     underwriterFlags: {
       type: 'array',
-      items: { type: 'string' }
-    }
+      items: { type: 'string' },
+    },
   },
   required: [
     'oneLineBrief',
     'priorityScore',
     'recommendedPolicyId',
-    'underwriterFlags'
-  ]
-};
+    'underwriterFlags',
+  ],
+  additionalProperties: false,
+} as const;
 
 export const COVERAGE_MEMO_SCHEMA = {
   type: 'object',
@@ -93,8 +157,8 @@ export const COVERAGE_MEMO_SCHEMA = {
         'LIKELY_COVERED_PENDING_INSPECTION',
         'INVESTIGATION_REQUIRED',
         'EXCLUDED',
-        'PARTIALLY_COVERED'
-      ]
+        'PARTIALLY_COVERED',
+      ],
     },
     summarySanitized: { type: 'string' },
     clauseCitations: {
@@ -107,11 +171,12 @@ export const COVERAGE_MEMO_SCHEMA = {
           relevance: { type: 'string' },
           status: {
             type: 'string',
-            enum: ['supports_coverage', 'requires_verification', 'limits_or_excludes']
-          }
+            enum: ['supports_coverage', 'requires_verification', 'limits_or_excludes'],
+          },
         },
-        required: ['section', 'clauseTitle', 'relevance', 'status']
-      }
+        required: ['section', 'clauseTitle', 'relevance', 'status'],
+        additionalProperties: false,
+      },
     },
     repairScopeItems: {
       type: 'array',
@@ -121,17 +186,18 @@ export const COVERAGE_MEMO_SCHEMA = {
           item: { type: 'string' },
           category: {
             type: 'string',
-            enum: ['Mitigation', 'Interior', 'Exterior', 'Structural', 'Contents']
+            enum: ['Mitigation', 'Interior', 'Exterior', 'Structural', 'Contents'],
           },
-          estRangeUsd: { type: 'string' }
+          estRangeUsd: { type: 'string' },
         },
-        required: ['item', 'category', 'estRangeUsd']
-      }
+        required: ['item', 'category', 'estRangeUsd'],
+        additionalProperties: false,
+      },
     },
     adjusterNextActions: {
       type: 'array',
-      items: { type: 'string' }
-    }
+      items: { type: 'string' },
+    },
   },
   required: [
     'policyId',
@@ -139,6 +205,7 @@ export const COVERAGE_MEMO_SCHEMA = {
     'summarySanitized',
     'clauseCitations',
     'repairScopeItems',
-    'adjusterNextActions'
-  ]
-};
+    'adjusterNextActions',
+  ],
+  additionalProperties: false,
+} as const;

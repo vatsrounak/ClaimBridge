@@ -1,5 +1,5 @@
 import type { FC } from 'react';
-import { CloudCoverageMemo } from '../types.ts';
+import type { CloudCoverageMemo } from '../types.ts';
 import {
   FileCheck,
   CheckCircle2,
@@ -9,6 +9,7 @@ import {
   Wrench,
   ClipboardList,
   Sparkles,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface PolicySynthesisPanelProps {
@@ -85,7 +86,6 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 shadow-lg space-y-6">
-      {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center">
@@ -104,7 +104,6 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
         <div>{getDeterminationBadge(memo.determination)}</div>
       </div>
 
-      {/* Memo Summary Callout */}
       <div className="p-4 rounded-lg bg-blue-950/20 border border-blue-500/30 text-xs text-blue-200 leading-relaxed space-y-1">
         <span className="text-[10px] font-semibold tracking-wider text-blue-400 uppercase block">
           Executive Coverage Finding
@@ -112,7 +111,6 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
         <p className="font-sans">{memo.summarySanitized}</p>
       </div>
 
-      {/* Citations Grid */}
       <div>
         <h3 className="text-xs font-semibold text-slate-300 mb-3 uppercase tracking-wider flex items-center gap-1.5">
           <FileCheck className="w-3.5 h-3.5 text-blue-400" />
@@ -122,7 +120,11 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
           {memo.clauseCitations.map((citation, idx) => (
             <div
               key={idx}
-              className="p-3.5 rounded-lg bg-slate-950 border border-slate-800/80 space-y-2"
+              className={`p-3.5 rounded-lg bg-slate-950 border space-y-2 ${
+                citation.verificationStatus === 'UNVERIFIED_CITATION'
+                  ? 'border-red-500/40'
+                  : 'border-slate-800/80'
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -133,7 +135,20 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
                     {citation.clauseTitle}
                   </span>
                 </div>
-                <div>{getCitationStatusBadge(citation.status)}</div>
+                <div className="flex items-center gap-2">
+                  {citation.verificationStatus === 'UNVERIFIED_CITATION' && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" />
+                      UNVERIFIED_CITATION
+                    </span>
+                  )}
+                  {citation.verificationStatus === 'VERIFIED' && (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
+                      FIXTURE VERIFIED
+                    </span>
+                  )}
+                  {getCitationStatusBadge(citation.status)}
+                </div>
               </div>
               <p className="text-xs text-slate-400 leading-relaxed font-sans">
                 {citation.relevance}
@@ -143,7 +158,6 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
         </div>
       </div>
 
-      {/* Itemized Repair Scope Table */}
       <div>
         <h3 className="text-xs font-semibold text-slate-300 mb-3 uppercase tracking-wider flex items-center gap-1.5">
           <Wrench className="w-3.5 h-3.5 text-amber-400" />
@@ -179,7 +193,6 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
         </div>
       </div>
 
-      {/* Adjuster Next Actions */}
       <div>
         <h3 className="text-xs font-semibold text-slate-300 mb-2 uppercase tracking-wider flex items-center gap-1.5">
           <ClipboardList className="w-3.5 h-3.5 text-emerald-400" />

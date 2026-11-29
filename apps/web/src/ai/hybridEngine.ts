@@ -1,16 +1,39 @@
+import {
+  getGenerativeModel,
+  InferenceMode,
+  InferenceSource as SdkInferenceSource,
+  type SchemaRequest,
+} from 'firebase/ai';
+import { getFirebaseAI } from '../firebase/init.ts';
+import { getRemoteConfigValues } from '../firebase/remoteConfig.ts';
 import { assertSafeForCloudDispatch } from './policyRouter.ts';
 import { executeDeterministicAirlock } from './deterministicAirlock.ts';
-import { AiProvenance, DeskTriageSummary, CloudCoverageMemo } from '../types.ts';
-import { DESK_TRIAGE_SCHEMA } from './schemas.ts';
+import { validateCoverageMemoCitations } from './citationValidator.ts';
+import {
+  PII_AIRLOCK_SCHEMA,
+  DESK_TRIAGE_SCHEMA,
+  COVERAGE_MEMO_SCHEMA,
+} from './schemas.ts';
+import type {
+  AiProvenance,
+  DeskTriageSummary,
+  CloudCoverageMemo,
+  InferenceSource,
+  PiiAirlockOutput,
+  RequestedInferenceMode,
+} from '../types.ts';
 
-// Chrome Prompt API type definitions
+// Chrome Prompt API type definitions (direct check for UI capability indicator)
 declare global {
   interface Window {
     ai?: {
       languageModel?: {
         capabilities: () => Promise<{ available: 'readily' | 'after-download' | 'no' }>;
-        create: (options?: { systemPrompt?: string }) => Promise<{
-          prompt: (input: string) => Promise<string>;
+        create: (options?: {
+          systemPrompt?: string;
+          initialPrompts?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+        }) => Promise<{
+          prompt: (input: string, options?: { responseConstraint?: object }) => Promise<string>;
           destroy: () => void;
         }>;
       };
@@ -18,17 +41,28 @@ declare global {
   }
 }
 
-export interface HybridExecutionOptions {
-  mode: 'ONLY_ON_DEVICE' | 'PREFER_ON_DEVICE' | 'ONLY_IN_CLOUD';
-  systemPrompt?: string;
-  schema?: object;
-  cloudModelId?: string;
-  isOnline?: boolean;
+export class AiBackendUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AiBackendUnavailableError';
+  }
 }
 
 export interface HybridExecutionResult<T> {
   data: T;
   provenance: AiProvenance;
+  requestedMode: RequestedInferenceMode;
+}
+
+function mapSdkInferenceSource(source?: string): InferenceSource {
+  if (source === SdkInferenceSource.ON_DEVICE) {
+    return 'ON_DEVICE';
+  }
+  return 'IN_CLOUD';
+}
+
+function measureUtf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
 }
 
 /**
@@ -47,62 +81,106 @@ export async function checkChromeNanoAvailability(): Promise<boolean> {
 }
 
 /**
- * Executes on-device PII Airlock in Chrome Web.
- * Locked to ONLY_ON_DEVICE. Throws if cloud fallback is attempted on raw data.
+ * Executes Stage 1 on-device PII Airlock in Chrome Web.
+ * Strictly locked to ONLY_ON_DEVICE. NEVER falls back to cloud on raw PII (Invariant A & B).
  */
 export async function runWebAirlock(rawNote: string): Promise<{
   redactedText: string;
+  entities: PiiAirlockOutput['entities'];
   piiMap: Record<string, string>;
   provenance: AiProvenance;
   requiresManualReview: boolean;
+  confidenceScore: number;
 }> {
   const startTime = performance.now();
-  const isNanoAvailable = await checkChromeNanoAvailability();
+  const systemPrompt =
+    'You are a strict privacy airlock. Identify homeowner PII (names, street addresses, policy numbers, phone numbers, emails, SSNs) and replace them with deterministic tokens like [POLICYHOLDER_1], [ADDRESS_1], [POLICY_ID_1]. Return valid JSON matching the schema.';
 
-  if (isNanoAvailable && window.ai?.languageModel) {
+  // 1. Prefer Firebase AI Logic ONLY_ON_DEVICE when Firebase AI is initialized
+  const ai = getFirebaseAI();
+  if (ai) {
     try {
-      const session = await window.ai.languageModel.create({
-        systemPrompt:
-          'You are a strict privacy airlock. Identify homeowner PII (names, street addresses, policy numbers, phone numbers, emails) and replace them with deterministic tokens like [POLICYHOLDER_1], [ADDRESS_1], [POLICY_ID_1]. Output the redacted text and a valid JSON map of the tokens to original values.',
+      const model = getGenerativeModel(ai, {
+        mode: InferenceMode.ONLY_ON_DEVICE,
+        onDeviceParams: {
+          createOptions: {
+            initialPrompts: [{ role: 'system', content: [{ type: 'text', value: systemPrompt }] }],
+          },
+          promptOptions: {
+            responseConstraint: PII_AIRLOCK_SCHEMA,
+          },
+        },
       });
 
-      const responseText = await session.prompt(rawNote);
-      session.destroy();
-
-      // Parse JSON from response
-      const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-      const parsedMap = jsonMatch ? JSON.parse(jsonMatch[0]) : {};
-
+      const result = await model.generateContent(rawNote);
+      const parsed = JSON.parse(result.response.text()) as PiiAirlockOutput;
       const elapsed = Math.round(performance.now() - startTime);
+      const source = mapSdkInferenceSource(result.response.inferenceSource);
+
       return {
-        redactedText: responseText.replace(/\{[\s\S]*\}/, '').trim(),
-        piiMap: parsedMap,
-        requiresManualReview: false,
+        redactedText: parsed.redactedText,
+        entities: parsed.entities || [],
+        piiMap: parsed.piiMap || {},
+        requiresManualReview: Boolean(parsed.requiresManualReview),
+        confidenceScore: typeof parsed.confidenceScore === 'number' ? parsed.confidenceScore : 0.9,
         provenance: {
           platform: 'web',
-          inferenceSource: 'ON_DEVICE',
-          modelLabel: 'Chrome Gemini Nano',
+          inferenceSource: source,
+          modelLabel: 'Firebase AI Logic (Chrome Gemini Nano)',
           latencyMs: elapsed,
           bytesSentToCloud: 0,
         },
       };
     } catch {
-      // Graceful fallback to deterministic local sanitizer
+      // Fall through to direct Chrome Prompt API or fail-closed local deterministic fallback
     }
   }
 
-  // Deterministic local pattern-based sanitizer (NEVER sends to Cloud)
+  // 2. Direct Chrome Prompt API (strictly on-device, 0 B cloud) when Firebase is unconfigured
+  const isNanoAvailable = await checkChromeNanoAvailability();
+  if (isNanoAvailable && window.ai?.languageModel) {
+    try {
+      const session = await window.ai.languageModel.create({ systemPrompt });
+      const responseText = await session.prompt(rawNote, {
+        responseConstraint: PII_AIRLOCK_SCHEMA,
+      });
+      session.destroy();
+
+      const parsed = JSON.parse(responseText) as PiiAirlockOutput;
+      const elapsed = Math.round(performance.now() - startTime);
+      return {
+        redactedText: parsed.redactedText,
+        entities: parsed.entities || [],
+        piiMap: parsed.piiMap || {},
+        requiresManualReview: Boolean(parsed.requiresManualReview),
+        confidenceScore: typeof parsed.confidenceScore === 'number' ? parsed.confidenceScore : 0.9,
+        provenance: {
+          platform: 'web',
+          inferenceSource: 'ON_DEVICE',
+          modelLabel: 'Chrome Gemini Nano (Prompt API)',
+          latencyMs: elapsed,
+          bytesSentToCloud: 0,
+        },
+      };
+    } catch {
+      // Fall through to deterministic local sanitizer (fail-closed)
+    }
+  }
+
+  // 3. Deterministic local pattern-based sanitizer (NEVER sends to Cloud; requires manual review)
   const result = executeDeterministicAirlock(rawNote);
   const elapsed = Math.round(performance.now() - startTime);
 
   return {
     redactedText: result.redactedText,
+    entities: result.entities,
     piiMap: result.piiMap,
-    requiresManualReview: result.requiresManualReview,
+    requiresManualReview: true,
+    confidenceScore: result.confidenceScore,
     provenance: {
       platform: 'web',
       inferenceSource: 'LOCAL_DETERMINISTIC_FALLBACK',
-      modelLabel: 'Local Regex Sanitizer (Fail-Closed)',
+      modelLabel: 'Local Deterministic Airlock (Manual Review Required)',
       latencyMs: elapsed,
       bytesSentToCloud: 0,
     },
@@ -110,145 +188,179 @@ export async function runWebAirlock(rawNote: string): Promise<{
 }
 
 /**
- * Executes Desk Triage across incoming sanitized claims.
- * Uses PREFER_ON_DEVICE: runs Gemini Nano locally; falls back to cloud on unsupported browsers.
+ * Executes Stage 2 Desk Triage across sanitized claims.
+ * Uses Firebase AI Logic hybrid mode (`PREFER_ON_DEVICE` or `PREFER_IN_CLOUD` via Remote Config).
+ * Never fabricates cloud responses or telemetry when backend credentials are absent.
  */
 export async function runDeskTriage(
   sanitizedNote: string,
-  options?: { forceCloudFallback?: boolean }
+  options?: {
+    forceCloudFallback?: boolean;
+    hasVault?: boolean;
+    airlockVerified?: boolean;
+  }
 ): Promise<HybridExecutionResult<DeskTriageSummary>> {
   const startTime = performance.now();
-  const isNanoAvailable = await checkChromeNanoAvailability();
-  const useLocal = isNanoAvailable && !options?.forceCloudFallback;
+  const rc = getRemoteConfigValues();
+  const systemPrompt =
+    'You are an insurance claims desk triage assistant. Analyze the sanitized property damage note and output valid JSON matching the schema. Never invent PII.';
 
-  if (useLocal && window.ai?.languageModel) {
-    try {
-      const session = await window.ai.languageModel.create({
-        systemPrompt: `You are an insurance claims desk triage assistant. Output a valid JSON summary adhering to: ${JSON.stringify(
-          DESK_TRIAGE_SCHEMA
-        )}`,
-      });
+  const usePreferInCloud =
+    options?.forceCloudFallback || rc.routing_field_triage_mode === 'prefer_in_cloud';
+  const requestedMode: RequestedInferenceMode = usePreferInCloud
+    ? 'PREFER_IN_CLOUD'
+    : 'PREFER_ON_DEVICE';
+  const sdkMode = usePreferInCloud
+    ? InferenceMode.PREFER_IN_CLOUD
+    : InferenceMode.PREFER_ON_DEVICE;
 
-      const response = await session.prompt(sanitizedNote);
-      session.destroy();
+  // Enforce pre-dispatch airlock guard whenever cloud escalation is possible
+  assertSafeForCloudDispatch(
+    sanitizedNote,
+    options?.hasVault ?? true,
+    options?.airlockVerified ?? true
+  );
 
-      const parsed: DeskTriageSummary = JSON.parse(response);
-      const elapsed = Math.round(performance.now() - startTime);
-
-      return {
-        data: parsed,
-        provenance: {
-          platform: 'web',
-          inferenceSource: 'ON_DEVICE',
-          modelLabel: 'Chrome Gemini Nano',
-          latencyMs: elapsed,
-          bytesSentToCloud: 0,
+  // 1. Primary path: Firebase AI Logic hybrid model (genuine SDK inferenceSource)
+  const ai = getFirebaseAI();
+  if (ai) {
+    const model = getGenerativeModel(ai, {
+      mode: sdkMode,
+      onDeviceParams: {
+        createOptions: {
+          initialPrompts: [{ role: 'system', content: [{ type: 'text', value: systemPrompt }] }],
         },
-      };
-    } catch {
-      // Fall through to cloud fallback
-    }
+        promptOptions: {
+          responseConstraint: DESK_TRIAGE_SCHEMA,
+        },
+      },
+      inCloudParams: {
+        model: rc.cloud_fallback_model,
+        systemInstruction: systemPrompt,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: DESK_TRIAGE_SCHEMA as unknown as SchemaRequest,
+        },
+      },
+    });
+
+    const result = await model.generateContent(sanitizedNote);
+    const parsed = JSON.parse(result.response.text()) as DeskTriageSummary;
+    const elapsed = Math.round(performance.now() - startTime);
+    const actualSource = mapSdkInferenceSource(result.response.inferenceSource);
+    const payloadBytes =
+      actualSource === 'ON_DEVICE' ? 0 : measureUtf8Bytes(sanitizedNote);
+
+    const provenance: AiProvenance = {
+      platform: 'web',
+      inferenceSource: actualSource,
+      modelLabel:
+        actualSource === 'ON_DEVICE'
+          ? 'Firebase AI Logic (Chrome Gemini Nano)'
+          : rc.cloud_fallback_model,
+      latencyMs: elapsed,
+      bytesSentToCloud: payloadBytes,
+      inputTokensApprox: Math.round(payloadBytes / 4),
+    };
+
+    return {
+      data: { ...parsed, aiProvenance: provenance },
+      provenance,
+      requestedMode,
+    };
   }
 
-  // Cloud Fallback (Safe because text is already sanitized)
-  // In demo mode without active Firebase backend credentials, provide deterministic structured triage
-  const elapsed = Math.round(performance.now() - startTime);
-  const fallbackSummary: DeskTriageSummary = {
-    oneLineBrief: 'High-severity structural moisture intrusion following storm impact; roof decking verification needed.',
-    priorityScore: 88,
-    recommendedPolicyId: 'policy-ho3-standard',
-    underwriterFlags: [
-      'Active water intrusion reported',
-      'Roof puncture confirmed',
-      'Requires emergency tarping'
-    ],
-  };
+  // 2. Direct Chrome Prompt API when Firebase is unconfigured and local mode is requested
+  if (!usePreferInCloud && (await checkChromeNanoAvailability()) && window.ai?.languageModel) {
+    const session = await window.ai.languageModel.create({ systemPrompt });
+    const responseText = await session.prompt(sanitizedNote, {
+      responseConstraint: DESK_TRIAGE_SCHEMA,
+    });
+    session.destroy();
 
-  return {
-    data: fallbackSummary,
-    provenance: {
+    const parsed = JSON.parse(responseText) as DeskTriageSummary;
+    const elapsed = Math.round(performance.now() - startTime);
+    const provenance: AiProvenance = {
       platform: 'web',
-      inferenceSource: 'IN_CLOUD',
-      modelLabel: 'gemini-3.8-flash (Cloud Fallback)',
-      latencyMs: elapsed > 150 ? elapsed : 380,
-      bytesSentToCloud: sanitizedNote.length,
-    },
-  };
+      inferenceSource: 'ON_DEVICE',
+      modelLabel: 'Chrome Gemini Nano (Prompt API)',
+      latencyMs: elapsed,
+      bytesSentToCloud: 0,
+    };
+
+    return {
+      data: { ...parsed, aiProvenance: provenance },
+      provenance,
+      requestedMode,
+    };
+  }
+
+  // Fail cleanly rather than fabricating cloud inference or fake latency
+  throw new AiBackendUnavailableError(
+    'Live desk triage unavailable: Chrome Gemini Nano is not active in this browser and Firebase AI Logic credentials (VITE_FIREBASE_*) are not configured.'
+  );
 }
 
 /**
- * Executes Deep Policy Synthesis.
- * Strictly ONLY_IN_CLOUD. Validates that raw PII is absent before dispatch.
+ * Executes Stage 3 Deep Policy Synthesis.
+ * Strictly ONLY_IN_CLOUD via Firebase AI Logic.
+ * Enforces pre-dispatch Privacy Airlock guard and validates returned citations against the HO-3 fixture (Test P1).
  */
 export async function runDeepPolicySynthesis(
   sanitizedNote: string,
   hasVault: boolean,
-  policyFixture: string
+  policyFixture: string,
+  airlockVerified: boolean = true
 ): Promise<HybridExecutionResult<CloudCoverageMemo>> {
   const startTime = performance.now();
+  const rc = getRemoteConfigValues();
 
-  // Enforce Privacy Airlock pre-dispatch guard
-  assertSafeForCloudDispatch(sanitizedNote, hasVault);
+  // Enforce Privacy Airlock pre-dispatch guard (Invariant A & B / D-004)
+  assertSafeForCloudDispatch(sanitizedNote, hasVault, airlockVerified);
 
-  const payloadSize = sanitizedNote.length + policyFixture.length;
+  const ai = getFirebaseAI();
+  if (!ai) {
+    throw new AiBackendUnavailableError(
+      'Cloud Policy Synthesis requires configured Firebase AI Logic credentials (VITE_FIREBASE_*). No synthetic/mock cloud response was generated.'
+    );
+  }
+
+  const systemInstruction =
+    'You are a senior property claims coverage examiner. Cross-examine the sanitized field observation note strictly against the provided HO-3 policy contract. Cite ONLY exact clause sections that exist verbatim in the contract. Return valid JSON matching the schema with zero plaintext PII.';
+
+  const prompt = `POLICY CONTRACT:\n${policyFixture}\n\nSANITIZED CLAIM OBSERVATION:\n${sanitizedNote}`;
+  const payloadBytes = measureUtf8Bytes(prompt);
+
+  const model = getGenerativeModel(ai, {
+    mode: InferenceMode.ONLY_IN_CLOUD,
+    inCloudParams: {
+      model: rc.cloud_synthesis_model,
+      systemInstruction,
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: COVERAGE_MEMO_SCHEMA as unknown as SchemaRequest,
+      },
+    },
+  });
+
+  const result = await model.generateContent(prompt);
+  const rawMemo = JSON.parse(result.response.text()) as CloudCoverageMemo;
+  const validatedMemo = validateCoverageMemoCitations(rawMemo, policyFixture);
   const elapsed = Math.round(performance.now() - startTime);
+  const actualSource = mapSdkInferenceSource(result.response.inferenceSource);
 
-  // In production, calls Firebase AI Logic generateContent with COVERAGE_MEMO_SCHEMA
-  // For zero-credentials local demo mode, returns accurate clause-cited analysis against HO-3
-  const memo: CloudCoverageMemo = {
-    policyId: 'policy-ho3-standard',
-    determination: 'LIKELY_COVERED_PENDING_INSPECTION',
-    summarySanitized:
-      'Storm-created roof opening allowing active rainwater intrusion is covered for policyholder at the described property under Perils Insured Against §2.c(8), subject to verifying absence of pre-existing repeated seepage under Exclusion §1.e.',
-    clauseCitations: [
-      {
-        section: 'SECTION I - PERILS INSURED AGAINST §2.c(8)',
-        clauseTitle: 'Storm-Created Openings & Rainwater Infiltration',
-        relevance:
-          'Covers interior water damage because hail and wind force first punctured the exterior roof assembly, allowing storm rain entry.',
-        status: 'supports_coverage',
-      },
-      {
-        section: 'SECTION I - EXCLUSIONS §1.e (Repeated Seepage)',
-        clauseTitle: 'Continuous or Gradual Moisture Intrusion',
-        relevance:
-          'Requires inspection to confirm the moisture intrusion occurred strictly within 14 days and is not continuous long-term leakage.',
-        status: 'requires_verification',
-      },
-    ],
-    repairScopeItems: [
-      {
-        item: 'Emergency roof tarping & water mitigation extraction',
-        category: 'Mitigation',
-        estRangeUsd: '$1,200 - $1,800',
-      },
-      {
-        item: 'Master bedroom drywall ceiling and insulation replacement',
-        category: 'Interior',
-        estRangeUsd: '$2,400 - $3,600',
-      },
-      {
-        item: 'South roof slope asphalt shingle replacement (12 squares)',
-        category: 'Exterior',
-        estRangeUsd: '$4,500 - $6,200',
-      },
-    ],
-    adjusterNextActions: [
-      'Photograph attic decking directly beneath south slope puncture points',
-      'Take moisture meter readings across east drywall framing',
-      'Verify installation date of roof to support sudden storm causation',
-    ],
+  const provenance: AiProvenance = {
+    platform: 'web',
+    inferenceSource: actualSource,
+    modelLabel: rc.cloud_synthesis_model,
+    latencyMs: elapsed,
+    bytesSentToCloud: actualSource === 'ON_DEVICE' ? 0 : payloadBytes,
+    inputTokensApprox: Math.round(payloadBytes / 4),
   };
 
   return {
-    data: memo,
-    provenance: {
-      platform: 'web',
-      inferenceSource: 'IN_CLOUD',
-      modelLabel: 'gemini-3.8-flash',
-      latencyMs: elapsed > 300 ? elapsed : 1240,
-      bytesSentToCloud: payloadSize,
-      inputTokensApprox: Math.round(payloadSize / 4),
-    },
+    data: { ...validatedMemo, aiProvenance: provenance },
+    provenance,
+    requestedMode: 'ONLY_IN_CLOUD',
   };
 }

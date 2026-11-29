@@ -1,70 +1,84 @@
+import type { PiiAirlockEntity, PiiAirlockOutput, PiiEntityType } from '../types.ts';
+
 /**
  * Deterministic local pattern-based PII airlock fallback.
- * Strictly local-only. Flags requiresManualReview = true because regex alone
- * cannot mathematically guarantee zero PII leakage.
+ * Strictly local-only. Always flags requiresManualReview = true because regex alone
+ * cannot mathematically guarantee zero PII leakage (Decision D-004 / Invariant B).
  */
 
-export interface AirlockResult {
-  redactedText: string;
-  piiMap: Record<string, string>;
+export interface AirlockResult extends PiiAirlockOutput {
   entityCount: number;
-  requiresManualReview: boolean;
-  confidenceScore: number;
 }
 
 export function executeDeterministicAirlock(rawText: string): AirlockResult {
   const piiMap: Record<string, string> = {};
+  const entities: PiiAirlockEntity[] = [];
   let redacted = rawText;
-  let counter = 1;
 
-  // 1. Phone numbers (e.g. 555-019-4821 or (555) 019-4821)
-  const phoneRegex = /(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}/g;
-  redacted = redacted.replace(phoneRegex, (match) => {
-    const token = `[PHONE_${counter++}]`;
-    piiMap[token] = match;
+  const counters: Record<PiiEntityType, number> = {
+    POLICYHOLDER: 0,
+    ADDRESS: 0,
+    POLICY_ID: 0,
+    PHONE: 0,
+    EMAIL: 0,
+    FINANCIAL: 0,
+    OTHER: 0,
+  };
+
+  const registerEntity = (originalValue: string, entityType: PiiEntityType): string => {
+    const existing = entities.find(
+      (e) => e.originalValue === originalValue && e.entityType === entityType
+    );
+    if (existing) return existing.token;
+    counters[entityType] += 1;
+    const token = `[${entityType}_${counters[entityType]}]`;
+    piiMap[token] = originalValue;
+    entities.push({ originalValue, token, entityType });
     return token;
-  });
+  };
 
-  // 2. Email addresses
+  // 1. SSN / Financial IDs (e.g. 123-45-6789)
+  const ssnRegex = /\b\d{3}-\d{2}-\d{4}\b/g;
+  redacted = redacted.replace(ssnRegex, (match) => registerEntity(match, 'FINANCIAL'));
+
+  // 2. Phone numbers (e.g. 555-019-4821 or (303) 555-0199)
+  const phoneRegex = /(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b/g;
+  redacted = redacted.replace(phoneRegex, (match) => registerEntity(match, 'PHONE'));
+
+  // 3. Email addresses
   const emailRegex = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
-  redacted = redacted.replace(emailRegex, (match) => {
-    const token = `[EMAIL_${counter++}]`;
-    piiMap[token] = match;
-    return token;
-  });
+  redacted = redacted.replace(emailRegex, (match) => registerEntity(match, 'EMAIL'));
 
-  // 3. Policy IDs (e.g. HO3-889124, POL-123456)
+  // 4. Policy IDs (e.g. HO3-889124, POL-123456, CLM-999999)
   const policyRegex = /\b(?:HO3|POL|CLM)[-_]?\d{5,8}\b/gi;
-  redacted = redacted.replace(policyRegex, (match) => {
-    const token = `[POLICY_ID_${counter++}]`;
-    piiMap[token] = match;
-    return token;
-  });
+  redacted = redacted.replace(policyRegex, (match) => registerEntity(match, 'POLICY_ID'));
 
-  // 4. Street Addresses (numbers followed by Street, Terrace, Road, Avenue, etc.)
-  const addressRegex = /\b\d{1,5}\s+[A-Z][a-zA-Z]+\s+(?:Street|Terrace|Avenue|Road|Drive|Lane|Boulevard|Court|Way|Plaza)\b/gi;
-  redacted = redacted.replace(addressRegex, (match) => {
-    const token = `[ADDRESS_${counter++}]`;
-    piiMap[token] = match;
-    return token;
-  });
+  // 5. Street Addresses including optional ", City ST ZIP" suffix
+  const addressRegex =
+    /\b\d{1,5}\s+(?:[A-Z][a-zA-Z0-9'.-]+\s+){1,3}(?:Street|St\.?|Terrace|Ter\.?|Avenue|Ave\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Boulevard|Blvd\.?|Court|Ct\.?|Way|Plaza|Circle|Cir\.?)(?:,\s*[A-Z][a-zA-Z.\s]+,?\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?)?/g;
+  redacted = redacted.replace(addressRegex, (match) => registerEntity(match, 'ADDRESS'));
 
-  // 5. Contextual Names (e.g. "Homeowner Sarah Jenkins", "policyholder Marcus Vance", "for insured Elena Rostova")
-  const nameRegex = /\b(?:homeowner|policyholder|insured)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/gi;
-  redacted = redacted.replace(nameRegex, (_fullMatch, nameMatch) => {
-    const token = `[POLICYHOLDER_${counter++}]`;
-    piiMap[token] = nameMatch;
-    return `policyholder ${token}`;
-  });
+  // 6. Contextual Person Names (case-sensitive First Last after role/preposition trigger)
+  // Matches phrases like "homeowner John Doe", "residence of Sarah Jenkins", "inspection for Robert Chen"
+  const contextualNameRegex =
+    /\b((?:[Hh]omeowner|[Pp]olicyholder|[Ii]nsured|[Cc]laimant|[Rr]esidence of|[Pp]roperty of|[Ii]nspection for|[Cc]ontact)\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b/g;
+  redacted = redacted.replace(
+    contextualNameRegex,
+    (_fullMatch, prefix: string, nameMatch: string) => {
+      const token = registerEntity(nameMatch, 'POLICYHOLDER');
+      return `${prefix}${token}`;
+    }
+  );
 
   const entityCount = Object.keys(piiMap).length;
 
   return {
     redactedText: redacted,
+    entities,
     piiMap,
     entityCount,
-    // Regex alone is non-exhaustive; always flag for reviewer verification
+    // Regex alone is non-exhaustive; ALWAYS require human confirmation before cloud dispatch (D-004)
     requiresManualReview: true,
-    confidenceScore: entityCount > 0 ? 0.75 : 0.5,
+    confidenceScore: entityCount > 0 ? 0.75 : 0.4,
   };
 }
