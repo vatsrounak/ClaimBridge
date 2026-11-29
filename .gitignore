@@ -44,6 +44,7 @@ build/
 .vite/
 .turbo/
 coverage/
+*.tsbuildinfo
 
 # ==============================================================================
 # iOS / Xcode Build Outputs & Developer State
