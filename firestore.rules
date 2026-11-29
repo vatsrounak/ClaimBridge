@@ -7,6 +7,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    // Explicit workspace authorization: approved demo workspace allowlist OR explicit member doc
+    function isAuthorizedWorkspace(workspaceId) {
+      return isAuthenticated() && (
+        workspaceId == 'demo-storm-nov2026' ||
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+      );
+    }
+
     // Explicitly reject any write containing banned plaintext PII fields
     function hasNoBannedPiiKeys(data) {
       let bannedKeys = [
@@ -33,34 +41,45 @@ service cloud.firestore {
         vault.ciphertextB64 is string;
     }
 
+    // Workspace Membership Collection
+    match /workspaces/{workspaceId}/members/{memberUid} {
+      allow read: if isAuthenticated() && request.auth.uid == memberUid;
+      allow write: if false; // Managed out-of-band / admin only
+    }
+
     // Workspace Claims Collection
     match /workspaces/{workspaceId}/claims/{claimId} {
-      // Allow read to authenticated users accessing the workspace
-      allow read: if isAuthenticated();
+      // Allow read only to users authorized for this specific workspace
+      allow read: if isAuthorizedWorkspace(workspaceId);
 
-      // Allow create if authenticated, workspaceId matches path, anti-PII check passes, and valid vault included
-      allow create: if isAuthenticated() &&
+      // Allow create if authorized for workspace, IDs match path, anti-PII check passes, and valid vault included
+      allow create: if isAuthorizedWorkspace(workspaceId) &&
         request.resource.data.workspaceId == workspaceId &&
         request.resource.data.claimId == claimId &&
+        request.resource.data.createdByUid == request.auth.uid &&
         hasNoBannedPiiKeys(request.resource.data) &&
         isValidEncryptedVault(request.resource.data.encryptedPiiVault) &&
         request.resource.data.sanitizedNote is string;
 
-      // Allow update if authenticated, maintaining anti-PII invariants
-      allow update: if isAuthenticated() &&
+      // Allow update if authorized, preserving workspace/claim/creator immutability and anti-PII invariants
+      allow update: if isAuthorizedWorkspace(workspaceId) &&
+        request.resource.data.workspaceId == workspaceId &&
+        request.resource.data.claimId == claimId &&
+        request.resource.data.createdByUid == resource.data.createdByUid &&
         hasNoBannedPiiKeys(request.resource.data) &&
-        isValidEncryptedVault(request.resource.data.encryptedPiiVault);
+        isValidEncryptedVault(request.resource.data.encryptedPiiVault) &&
+        request.resource.data.sanitizedNote is string;
 
-      // Prevent unauthorized deletions in demo mode
-      allow delete: if isAuthenticated() &&
+      // Prevent unauthorized deletions
+      allow delete: if isAuthorizedWorkspace(workspaceId) &&
         resource.data.createdByUid == request.auth.uid;
     }
 
     // Workspace Telemetry Collection (for SDK audit HUD)
     match /workspaces/{workspaceId}/telemetry/{eventId} {
-      allow read: if isAuthenticated();
+      allow read: if isAuthorizedWorkspace(workspaceId);
 
-      allow create: if isAuthenticated() &&
+      allow create: if isAuthorizedWorkspace(workspaceId) &&
         hasNoBannedPiiKeys(request.resource.data) &&
         request.resource.data.actualInferenceSource in ['ON_DEVICE', 'IN_CLOUD', 'LOCAL_DETERMINISTIC_FALLBACK'];
 
