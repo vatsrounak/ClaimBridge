@@ -5,7 +5,6 @@ import {
   getBoolean,
   getNumber,
 } from 'firebase/remote-config';
-import { getFirebaseApp } from './init.ts';
 
 export interface RemoteConfigValues {
   routing_field_triage_mode: 'prefer_on_device' | 'prefer_in_cloud';
@@ -30,12 +29,17 @@ let currentConfig: RemoteConfigValues = { ...BUNDLED_REMOTE_CONFIG_DEFAULTS };
  * Falls back cleanly to bundled defaults (pinned to gemini-3.8-flash) when offline or unconfigured.
  */
 export async function refreshRemoteConfig(): Promise<RemoteConfigValues> {
-  const app = getFirebaseApp();
-  if (!app || typeof window === 'undefined') {
+  if (typeof window === 'undefined') {
     return currentConfig;
   }
 
   try {
+    const { getFirebaseApp } = await import('./init.ts');
+    const app = getFirebaseApp();
+    if (!app) {
+      return currentConfig;
+    }
+
     const rc = getRemoteConfig(app);
     rc.settings.minimumFetchIntervalMillis = 15_000;
     rc.defaultConfig = {
