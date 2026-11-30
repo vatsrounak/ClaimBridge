@@ -8,14 +8,14 @@
 
 ## 1. Executive Architectural Overview
 
-ClaimBridge solves the fundamental property claims dilemma: **field adjusters operate in cellular dead zones and inspect sensitive homeowner Personally Identifiable Information (PII), while complex policy determinations require cross-referencing full ~10,000-token insurance policies that exceed the capacity of small on-device models.**
+ClaimBridge solves the fundamental property claims dilemma: **field adjusters operate in cellular dead zones and inspect sensitive homeowner Personally Identifiable Information (PII), while policy review requires cross-referencing coverage terms and exclusions.**
 
 ClaimBridge breaks this deadlock with an **Offline-to-Online Hybrid AI Topology**:
 1. **At the Edge (Field):** Native iOS / macOS client captures damage observations via voice dictation or text, executes on-device PII entity recognition, redacts sensitive identity fields into deterministic tokens, and encrypts the identity map into an authenticated AES-256-GCM vault locally.
-2. **In Transit (Airlock & Sync):** Sanitized claim documents and ciphertext vaults are queued in Firestore's persistent offline disk cache. When network connectivity restores, documents synchronize automatically to scoped workspace paths (`/workspaces/{workspaceId}/claims/{claimId}`).
-3. **At the Desk (Triage & Underwriting):** Desk adjusters triage incoming claims instantly using Chrome's built-in Gemini Nano model ($0 compute cost, 0 egress bytes).
+2. **In Transit (Airlock & Sync):** Reviewed synthetic claims and ciphertext vaults are saved to a durable local outbox. The app retries when reachability returns and marks claims synced after Firestore acknowledges the workspace write (`/workspaces/{workspaceId}/claims/{claimId}`).
+3. **At the Desk (Triage & Underwriting):** The desk app can triage claims with Chrome Gemini Nano, Firebase AI Logic on reviewed text, or labeled local rules.
 4. **In the Cloud (Deep Policy Synthesis):** When deep coverage analysis is requested, only the cloud-safe sanitized note and the full canonical Homeowners (HO-3) policy fixture are sent to Cloud Gemini via Firebase AI Logic, returning literal clause citations.
-5. **In Browser Memory (Zero-Knowledge Rehydration):** The desk reviewer unlocks the vault client-side using their workspace passphrase, rehydrating homeowner identity exclusively inside DOM memory with zero cloud network calls.
+5. **In Browser Memory (Zero-Knowledge Rehydration):** The desk reviewer uses a workspace passphrase to decrypt the selected vault and restore tokens in browser memory.
 
 ---
 
@@ -25,9 +25,9 @@ ClaimBridge breaks this deadlock with an **Offline-to-Online Hybrid AI Topology*
 flowchart TD
     subgraph FIELD["1. Field Tier (Offline / Disaster Zone)"]
         UI_IOS["iPhone 17 / Mac Adjuster UI<br><i>SwiftUI + SFSpeechRecognizer</i>"]
-        AIRLOCK_IOS["Apple Intelligence Privacy Airlock<br><i>NaturalLanguage NLTagger + Regex</i>"]
+        AIRLOCK_IOS["On-device Airlock<br><i>Apple Foundation Models + NLTagger + Regex</i>"]
         VAULT_IOS["Client-Side PII Vault<br><i>CommonCrypto PBKDF2 (100k) + CryptoKit AES-GCM</i>"]
-        CACHE_IOS["Offline Disk Cache<br><i>Firestore PersistentCacheSettings</i>"]
+        CACHE_IOS["Durable Local Outbox<br><i>Sanitized Note + Encrypted Vault</i>"]
 
         UI_IOS -->|Raw Field Note| AIRLOCK_IOS
         AIRLOCK_IOS -->|Tokens + Plaintext PII Map| VAULT_IOS
@@ -38,7 +38,7 @@ flowchart TD
         RULES["Firestore Security Rules<br><i>Anti-PII Rejection + Workspace Allowlist</i>"]
         FS_SYNC["Cloud Firestore<br><i>/workspaces/{workspaceId}/claims</i>"]
         RC["Firebase Remote Config<br><i>Dynamic Policy Routing</i>"]
-        GEMINI["Cloud Gemini (gemini-3.8-flash)<br><i>Firebase AI Logic (firebase/ai)</i>"]
+        GEMINI["Cloud Gemini (gemini-3.5-flash-lite)<br><i>Firebase AI Logic (firebase/ai)</i>"]
         HO3_FIX["Canonical HO-3 Policy Fixture<br><i>11.5 KB Standard Property Policy</i>"]
 
         CACHE_IOS -.->|Auto-Sync on Reconnect<br>0 B Plaintext PII| RULES
@@ -95,7 +95,7 @@ sequenceDiagram
 
     Note over Firestore,Underwriter: Underwriter Command Center
     Firestore-->>Underwriter: Real-time onSnapshot delivery
-    Underwriter->>Nano: Run Desk Triage (InferenceMode.ONLY_ON_DEVICE)
+    Underwriter->>Nano: Run Desk Triage (when Nano is ready)
     Nano-->>Underwriter: Damage Ticket & Missing-Evidence Checklist ($0 cost, 0 B network)
 
     opt Deep Coverage Analysis Requested
@@ -117,9 +117,9 @@ sequenceDiagram
 ### 4.1 Native Field App (`apps/ios/**`)
 - **UI Framework:** SwiftUI, designed for one-handed tactical field use.
 - **Audio & Dictation:** `SFSpeechRecognizer` configured with `requiresOnDeviceRecognition = true` and `AVAudioSession` scoped with `#if os(iOS)`.
-- **Entity Detection:** Apple `NaturalLanguage.NLTagger(tagSchemes: [.nameType])` running reverse-order match substitution combined with regex pattern engines for addresses, policy numbers, phone numbers, emails, and SSNs.
+- **Entity Detection:** Apple `NaturalLanguage.NLTagger(tagSchemes: [.nameType])` combined with regex and exact-span suggestions from Apple Foundation Models when available for addresses, policy numbers, phone numbers, emails, and SSNs.
 - **Local Vault:** `CommonCrypto` PBKDF2-HMAC-SHA256 (100,000 iterations) + `CryptoKit.AES.GCM` wire-compatible with Web Crypto.
-- **Local Resilience:** Monitored via Apple's `Network.NWPathMonitor`, queueing into Firestore's `PersistentCacheSettings()`.
+- **Local Resilience:** Monitored via Apple's `Network.NWPathMonitor`, loading queued entries from disk and retrying pending Firestore writes.
 
 ### 4.2 Web Underwriter Command Center (`apps/web/**`)
 - **UI Framework:** React 19 + TypeScript + Tailwind CSS with a 3-pane responsive layout (Claim Queue, Detail Workspace, and Telemetry HUD).

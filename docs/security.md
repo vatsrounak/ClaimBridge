@@ -91,24 +91,9 @@ function isAuthorizedWorkspace(workspaceId) {
 ```
 Anonymous and authenticated users can only read and write within explicitly authorized workspaces. Cross-workspace probes are rejected with `permission-denied`.
 
-### 3.2 Anti-PII Rejection Gate
-To guarantee that unredacted field notes are never accidentally synchronized, the rules inspect all write payloads:
-```javascript
-function hasNoBannedPiiKeys(data) {
-  let bannedKeys = [
-    'rawNote',
-    'plaintextPii',
-    'homeownerName',
-    'ssn',
-    'phone',
-    'email',
-    'policyHolderName',
-    'piiMap'
-  ];
-  return !data.keys().hasAny(bannedKeys);
-}
-```
-Any write containing any of these banned keys is aborted at the database boundary.
+### 3.2 Claim and Vault Validation
+
+Firestore permits only supported top-level claim fields and encrypted vault fields. It requires a nonempty reviewed note and an AES-GCM/PBKDF2 vault envelope. Client-side redaction and review govern note content. The shared workspace is a synthetic demo and the public sample passphrase is paired only with the supplied synthetic presets. Custom notes stay in local preview.
 
 ### 3.3 Creator Immutability & Anti-Spoofing
 - On `create`: `request.resource.data.createdByUid == request.auth.uid`.

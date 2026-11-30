@@ -3,50 +3,28 @@
 **Offline-First, Privacy-Airlocked Property Claims Intelligence Platform**  
 *Powered by Hybrid AI: On-Device (Apple Intelligence & Chrome Gemini Nano) + Long-Context Cloud AI (Google Gemini via Firebase AI Logic).*
 
-[![Web Tests](https://img.shields.io/badge/Web%20Tests-14%2F14%20PASS-brightgreen)](#test-evidence-matrix)
 [![iOS Tests](https://img.shields.io/badge/Swift%20Tests-10%2F10%20PASS-brightgreen)](#test-evidence-matrix)
 [![Security Rules](https://img.shields.io/badge/Firestore%20Rules-Anti--PII%20Hardened-blue)](#security--privacy-architecture)
 [![Encryption](https://img.shields.io/badge/E2EE-AES--256--GCM%20(PBKDF2%20100k)-orange)](#security--privacy-architecture)
 
 ---
 
-## ⚡ 60-Second Judge Quickstart
+## Judge Quickstart
 
-Experience the full hybrid AI workflow locally in under one minute:
+Run the browser demo from a fresh clone.
 
-1. **Open the Web Command Center:**
-   ```bash
-   cd apps/web
-   npm install
-   npm run preview
-   ```
-   Open **[http://127.0.0.1:4173/](http://127.0.0.1:4173/)** in Google Chrome.
+```bash
+cd apps/web
+npm ci
+npm run build
+npm run preview
+```
 
-2. **Step 1: Inspect Pre-Seeded Offline Claims (`J6` UX):**
-   - In the left sidebar, click on **Claim 1** (`clm_20261128_001` — *Hail Storm Roof Impact*).
-   - Notice the note contains **zero plaintext PII** (`[POLICYHOLDER_1]`, `[ADDRESS_1]`).
-   - Notice the structured damage ticket with automatic **missing-evidence nudges** (*"Inspect attic decking directly above impact zone for hidden puncture points"*).
-
-3. **Step 2: 1-Click Client-Side Vault Unlock (Zero Network Calls):**
-   - Click **"Unlock Vault"** in the top header.
-   - Enter the workspace passphrase:
-     ```text
-     STORM-2026-VAULT
-     ```
-   - Click **"Decrypt Vault"**.
-   - **Observe:** The homeowner's real identity (`Sarah Jenkins`, `742 Evergreen Terrace`, `HO3-889124`) decrypts in browser DOM memory via the Web Crypto API with **0 network requests**.
-
-4. **Step 3: Test the Interactive Privacy Airlock Sandbox:**
-   - Click the **"Airlock Sandbox"** tab in the top navigation.
-   - Select the **"Hail Storm Roof"** preset (contains names, addresses, and phone numbers).
-   - Click **"Run On-Device Airlock"** $\rightarrow$ Observe personal data instantly tokenized into cloud-safe tokens while creating an authenticated AES-256-GCM vault.
-   - Notice the **fail-closed privacy gate**: cloud escalation is blocked until explicit manual review confirmation is checked.
-
-5. **Step 4: Launch the Native Swift Adjuster App (Mac Desktop):**
-   ```bash
-   ./scripts/launch_field_app.sh
-   ```
-   A native **ClaimBridge Field** window launches directly on your desktop, running the exact same Swift/SwiftUI codebase as the iPhone field app!
+1. Open [the local Command Center](http://127.0.0.1:4173/) in Chrome. Select the **Starter sample** hail claim to inspect the tokenized field note and a sample coverage memo with source excerpts.
+2. Select **Unlock PII Vault**, use the displayed synthetic sample key, and select **Rehydrated** to see the original fixture values restored in the browser.
+3. Open **Interactive Web Airlock Sandbox**, choose a synthetic preset, and run the airlock. Review the redacted note before promoting it to the queue.
+4. Run **Desk Triage**, then open **Telemetry HUD** to see the actual execution source, latency and measured AI input to the cloud. Chrome uses Gemini Nano when available. Local rules are labeled when used.
+5. Use the simulator handoff below to record a fresh claim moving from iOS to the browser. A configured Firebase AI Logic project is required to generate a live policy memo.
 
 ---
 
@@ -54,12 +32,12 @@ Experience the full hybrid AI workflow locally in under one minute:
 
 When severe storms, hail, or plumbing failures strike, property insurance adjusters face an impossible three-way trap:
 1. **Cellular Dead Zones:** Concrete basements and post-disaster areas have zero cell connectivity.
-2. **Strict Privacy Laws:** Adjuster notes contain sensitive homeowner Personally Identifiable Information (names, addresses, policy IDs, phones) that privacy regulations forbid transmitting to cloud LLMs.
-3. **Complex Legal Reasoning:** Evaluating property damage against a 40–50 page (~10,000+ token) Homeowners (HO-3) policy exceeds the capacity and context window of small on-device models.
+2. **Sensitive Field Data:** Adjuster notes contain homeowner names, addresses, policy IDs, and phone numbers. ClaimBridge keeps that raw data on the capture device.
+3. **Policy Review:** Property damage needs to be assessed against the terms, conditions, and exclusions of the relevant policy. The demo uses a synthetic HO-3 policy fixture.
 
 **ClaimBridge breaks this deadlock** by routing tasks to the exact engine they are suited for:
 - **On-Device (Edge):** Redacts PII into tokens, generates an encrypted client-side vault, and triages immediate damage nudges ($0 compute, 0 bytes to cloud).
-- **In the Cloud:** Evaluates the sanitized claim and the full canonical HO-3 policy fixture via Cloud Gemini (`gemini-3.8-flash`) through Firebase AI Logic, generating verifiable clause citations.
+- **In the Cloud:** Evaluates the sanitized claim and the full canonical HO-3 policy fixture via Cloud Gemini (`gemini-3.5-flash-lite`) through Firebase AI Logic, generating verifiable clause citations.
 - **In Browser Memory:** Rehydrates the homeowner's identity strictly client-side via Web Crypto upon final review.
 
 ---
@@ -70,7 +48,7 @@ When severe storms, hail, or plumbing failures strike, property insurance adjust
 flowchart LR
     subgraph FIELD["1. Field Tier (Offline / Disaster Zone)"]
         IOS["iPhone / Mac App<br><i>SwiftUI + SFSpeechRecognizer</i>"]
-        AIRLOCK["Apple Intelligence Airlock<br><i>NaturalLanguage NLTagger</i>"]
+        AIRLOCK["On-device Airlock<br><i>Apple Foundation Models or local rules</i>"]
         VAULT["Client-Side PII Vault<br><i>PBKDF2 100k + AES-256-GCM</i>"]
         IOS --> AIRLOCK --> VAULT
     end
@@ -109,7 +87,7 @@ flowchart LR
 - Implementations across iOS (Swift `CommonCrypto` + `CryptoKit`) and Web (`Web Crypto API`) share semantic canonical token ranking and RFC 8259 string escaping, achieving **100% bit-for-bit parity** (verified by Golden Vectors 1 & 2).
 
 ### 3. Long-Context Cloud AI & Anti-Hallucination Citation Validator
-- Uses the official `firebase/ai` SDK (`getAI`, `getGenerativeModel`, `GoogleAIBackend`, `gemini-3.8-flash`) with structured JSON schema constraints.
+- Uses the official `firebase/ai` SDK (`getAI`, `getGenerativeModel`, `GoogleAIBackend`, `gemini-3.5-flash-lite`) with structured JSON schema constraints.
 - A client-side citation validator cross-references every cited policy clause against `shared/fixtures/policy-ho3-standard.txt`, tagging verified citations with **`FIXTURE VERIFIED`** and flagging fabricated clauses with **`UNVERIFIED_CITATION`**.
 
 ### 4. Verifiable Telemetry & Observability (Core Invariant F)
@@ -144,7 +122,7 @@ ClaimBridge/
 │   └── launch_field_app.sh            # One-click native Swift macOS desktop runner
 ├── firestore.rules                    # Anti-PII rejected keys validator & workspace scoping
 ├── firestore.indexes.json             # Composite query indexes
-├── remoteconfig.template.json         # Dynamic routing policies (pinned to gemini-3.8-flash)
+├── remoteconfig.template.json         # Dynamic routing policies (pinned to gemini-3.5-flash-lite)
 └── firebase.json                      # Firebase Hosting & Firestore configuration
 ```
 
@@ -171,8 +149,8 @@ ClaimBridge/
 
 | Gate / Test ID | Test Scenario | Command | Observed Result | Status |
 | :---: | :--- | :--- | :--- | :---: |
-| **S1** | Workspace Isolation | `cd apps/web && npm test` | Unauthorized and unauthenticated writes blocked | **PASS** |
-| **S2** | Anti-PII Rules & Creator Immutability | `cd apps/web && npm test` | All 8 banned PII keys rejected; creator mutation blocked | **PASS** |
+| **S1** | Workspace Isolation | `cd apps/web && npm run test:firestore` | Unauthorized and signed-out access blocked by the Firestore emulator | **PASS** |
+| **S2** | Claim Validation | `cd apps/web && npm run test:firestore` | Unreviewed claims, disallowed fields and creator changes rejected by the Firestore emulator | **PASS** |
 | **S3** | Tampered Ciphertext & Wrong Passphrase | `npm test` & Swift runner | Bit-flip in ciphertext throws `OperationError` / fails closed | **PASS** |
 | **J1** | Cross-Platform Wire Parity | `cd apps/web && npm test` | Swift CommonCrypto vault cleanly decrypts in Web Crypto | **PASS** |
 | **J4** | Remote Config Dynamic Policy Switch | `cd apps/web && npm test` | Dynamic routing shifts between on-device & cloud without redeploy | **PASS** |
@@ -196,12 +174,13 @@ ClaimBridge/
 ### 1. Run the Web Underwriter Command Center
 ```bash
 cd apps/web
-npm install
+npm ci
+npm run build
 npm run preview
 # App runs at: http://127.0.0.1:4173/
 ```
 
-### 2. Run the Full Web & Cross-Platform Test Suite (14 Tests)
+### 2. Run the Web and Cross-Platform Tests
 ```bash
 cd apps/web
 npm test
@@ -226,13 +205,30 @@ swiftc -module-cache-path /tmp/clang-cache \
   -o /tmp/swift_test_runner && /tmp/swift_test_runner
 ```
 
-### 5. Running on the iOS Simulator via Full Xcode
-If you have full `Xcode.app` installed:
+### 5. Run the iPhone Simulator and Local Firebase Handoff
+
+From the repository root, start the Authentication and Firestore emulators. Firebase CLI 14 supports JDK 17 for this local run.
+
 ```bash
-cd apps/ios
-open Package.swift
+npx --yes firebase-tools@14 emulators:start --project demo-claimbridge --only auth,firestore
 ```
-Select **ClaimBridge** $\rightarrow$ **iPhone 16 Pro (Simulator)** $\rightarrow$ Press **`Cmd + R`**.
+
+In a second terminal, run the web client against the same emulators.
+
+```bash
+cd apps/web
+npm ci
+VITE_FIREBASE_EMULATORS=true npm run dev -- --host 127.0.0.1 --port 4181
+```
+
+1. Open `apps/ios/ClaimBridge.xcodeproj` in Xcode. Select the **ClaimBridge** scheme and an iPhone simulator.
+2. Under **Edit Scheme → Run → Arguments**, add `--firebase-emulators` and run the app. The field app shows **Local Firebase emulator**.
+3. Open [the emulator-backed Command Center](http://127.0.0.1:4181/) in Chrome. Load a synthetic preset on iOS, review the redaction, and select **Confirm & Queue Claim**. Select the new `clm_ios_…` claim in Chrome and verify **Received from Firestore**.
+4. Run `npm run test:firestore` inside `apps/web` with the emulators running to exercise the deployed-in-emulator rules using separate anonymous sessions.
+
+For a live Firebase project, place the locally downloaded iOS configuration at `apps/ios/ClaimBridge/GoogleService-Info.plist` and configure the web app through `apps/web/.env.local`. Use the Firebase project for both clients and omit the emulator switches. The shared demo workspace accepts supplied synthetic presets only in the app. Edited notes stay in local preview.
+
+Live policy synthesis requires [Firebase AI Logic with the Gemini Developer API](https://firebase.google.com/docs/ai-logic/get-started?platform=web) and [Firebase App Check](https://firebase.google.com/docs/ai-logic/app-check). On localhost, set `VITE_FIREBASE_APPCHECK_DEBUG_TOKEN=true` and register the browser-generated token privately in the Firebase console. For a hosted deployment, set `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` to the public site key registered with App Check for the hosting domain.
 
 ---
 
@@ -241,7 +237,7 @@ Select **ClaimBridge** $\rightarrow$ **iPhone 16 Pro (Simulator)** $\rightarrow$
 - **Mobile Client:** Swift 6, SwiftUI, Apple Foundation Models, NaturalLanguage (`NLTagger`), Speech Framework (`SFSpeechRecognizer`), `CommonCrypto` + `CryptoKit`, `Network.NWPathMonitor`, `firebase-ios-sdk` (v12.19.0).
 - **Web Client:** React 19, TypeScript 5.7, Vite 6, Tailwind CSS 3.4, Chrome Prompt API (Gemini Nano), Web Crypto API (`window.crypto.subtle`), Lucide Icons.
 - **Backend & Control Plane:** Firebase AI Logic (`firebase/ai`), Cloud Firestore (Persistent local disk cache), Firebase App Check (reCAPTCHA Enterprise & Debug providers), Firebase Remote Config, Firebase Anonymous Authentication.
-- **Cloud Reasoning Model:** Google Gemini (`gemini-3.8-flash`) via the Gemini Developer API backend.
+- **Cloud Reasoning Model:** Google Gemini (`gemini-3.5-flash-lite`) via the Gemini Developer API backend.
 
 ---
 
