@@ -16,14 +16,14 @@
     },
     "cloud_synthesis_model": {
       "defaultValue": {
-        "value": "gemini-3.8-flash"
+        "value": "gemini-3.5-flash-lite"
       },
       "description": "Google Cloud Gemini model ID for long-context HO-3 policy cross-examination.",
       "valueType": "STRING"
     },
     "cloud_fallback_model": {
       "defaultValue": {
-        "value": "gemini-3.8-flash"
+        "value": "gemini-3.5-flash-lite"
       },
       "description": "Fast fallback model for devices without on-device Gemini Nano capabilities.",
       "valueType": "STRING"

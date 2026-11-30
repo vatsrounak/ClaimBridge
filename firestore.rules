@@ -15,30 +15,33 @@ service cloud.firestore {
       );
     }
 
-    // Explicitly reject any write containing banned plaintext PII fields
-    function hasNoBannedPiiKeys(data) {
-      let bannedKeys = [
-        'rawNote',
-        'plaintextPii',
-        'homeownerName',
-        'ssn',
-        'phone',
-        'email',
-        'policyHolderName',
-        'piiMap'
-      ];
-      return !data.keys().hasAny(bannedKeys);
-    }
-
     // Validate that the encrypted PII vault adheres to the E2EE wire contract
     function isValidEncryptedVault(vault) {
       return vault is map &&
+        vault.keys().hasOnly(['algorithm', 'kdf', 'iterations', 'saltB64', 'ivB64',
+          'ciphertextB64', 'entityCount', 'entityTypes']) &&
         vault.algorithm == 'AES-256-GCM' &&
         vault.kdf == 'PBKDF2-HMAC-SHA256' &&
         vault.iterations == 100000 &&
         vault.saltB64 is string &&
         vault.ivB64 is string &&
         vault.ciphertextB64 is string;
+    }
+
+    function isReviewedClaim(data) {
+      return data.keys().hasOnly(['claimId', 'workspaceId', 'createdByUid', 'sourcePlatform',
+        'createdAt', 'updatedAt', 'status', 'sanitizedNote', 'airlockVerified',
+        'requiresManualReview', 'encryptedPiiVault', 'fieldTriage', 'deskTriage',
+        'coverageAnalysis']) &&
+        data.airlockVerified == true &&
+        data.get('requiresManualReview', false) == false &&
+        data.sourcePlatform in ['ios', 'web'] &&
+        data.status in ['triaged_offline', 'synced', 'under_review', 'coverage_synthesized'] &&
+        data.createdAt is string &&
+        data.updatedAt is string &&
+        data.sanitizedNote is string &&
+        data.sanitizedNote.size() > 0 &&
+        isValidEncryptedVault(data.encryptedPiiVault);
     }
 
     // Workspace Membership Collection
@@ -57,18 +60,14 @@ service cloud.firestore {
         request.resource.data.workspaceId == workspaceId &&
         request.resource.data.claimId == claimId &&
         request.resource.data.createdByUid == request.auth.uid &&
-        hasNoBannedPiiKeys(request.resource.data) &&
-        isValidEncryptedVault(request.resource.data.encryptedPiiVault) &&
-        request.resource.data.sanitizedNote is string;
+        isReviewedClaim(request.resource.data);
 
       // Allow update if authorized, preserving workspace/claim/creator immutability and anti-PII invariants
       allow update: if isAuthorizedWorkspace(workspaceId) &&
         request.resource.data.workspaceId == workspaceId &&
         request.resource.data.claimId == claimId &&
         request.resource.data.createdByUid == resource.data.createdByUid &&
-        hasNoBannedPiiKeys(request.resource.data) &&
-        isValidEncryptedVault(request.resource.data.encryptedPiiVault) &&
-        request.resource.data.sanitizedNote is string;
+        isReviewedClaim(request.resource.data);
 
       // Prevent unauthorized deletions
       allow delete: if isAuthorizedWorkspace(workspaceId) &&
@@ -80,7 +79,9 @@ service cloud.firestore {
       allow read: if isAuthorizedWorkspace(workspaceId);
 
       allow create: if isAuthorizedWorkspace(workspaceId) &&
-        hasNoBannedPiiKeys(request.resource.data) &&
+        request.resource.data.keys().hasOnly(['id', 'timestamp', 'platform', 'stage',
+          'requestedMode', 'actualInferenceSource', 'modelLabel', 'latencyMs',
+          'bytesSentToCloud', 'piiEntitiesShielded']) &&
         request.resource.data.actualInferenceSource in ['ON_DEVICE', 'IN_CLOUD', 'LOCAL_DETERMINISTIC_FALLBACK'];
 
       allow update, delete: if false; // Telemetry audit events are append-only

@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "node --test src/crypto/piiVault.test.js src/ai/workstreamB.test.js src/ai/phase2Integration.test.js",
+    "test:firestore": "node --test tests/firestoreEmulator.test.js",
     "test:crypto": "node --test src/crypto/piiVault.test.js"
   },
   "dependencies": {
