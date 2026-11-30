@@ -1,0 +1,14 @@
+ALWAYS_SEARCH_USER_PATHS = NO
+CODE_SIGN_STYLE = Automatic
+CURRENT_PROJECT_VERSION = 1
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = ClaimBridge Field
+INFOPLIST_KEY_NSMicrophoneUsageDescription = Dictate field observations using your microphone.
+INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = Transcribe field observations on this device.
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+MARKETING_VERSION = 1.0
+PRODUCT_BUNDLE_IDENTIFIER = dev.claimbridge.field
+PRODUCT_NAME = ClaimBridge
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+TARGETED_DEVICE_FAMILY = 1,2

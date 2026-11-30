@@ -200,17 +200,17 @@ func runAllTests() {
         let encData = try JSONEncoder().encode(claim)
         let decClaim = try JSONDecoder().decode(Claim.self, from: encData)
         assertCondition(decClaim == claim, "Claim Codable mismatch")
-        try FirebaseSyncService.queueClaimForSync(claim)
+        try FirebaseSyncService.validate(claim)
 
         var unverifiedClaim = claim
         unverifiedClaim.airlockVerified = false
         var blockedQueue = false
         do {
-            try FirebaseSyncService.queueClaimForSync(unverifiedClaim)
+            try FirebaseSyncService.validate(unverifiedClaim)
         } catch {
             blockedQueue = true
         }
-        assertCondition(blockedQueue, "queueClaimForSync did not block unverified claim")
+        assertCondition(blockedQueue, "Sync validation did not block the unverified claim")
         print("✔ 10. Claim Schema Codable Roundtrip & Sync Queue Guard: PASS")
     } catch {
         assertCondition(false, "Claim Codable / Sync Queue test failed: \(error)")

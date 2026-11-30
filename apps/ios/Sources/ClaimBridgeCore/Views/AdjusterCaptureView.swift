@@ -9,8 +9,11 @@ public struct AdjusterCaptureView: View {
     @State private var showingReviewSheet: Bool = false
     @State private var claims: [Claim] = []
     @State private var latestProvenance: AiProvenance? = nil
-    @State private var currentUid: String = "local_unauthenticated_device"
     @State private var errorMessage: String? = nil
+    @State private var syncError: String?
+    @State private var isSyncing = false
+    @State private var isRunningAirlock = false
+    @State private var queueLoaded = false
 
     private let presetScenarios: [(title: String, note: String)] = [
         ("Hail Storm Roof", "Met with homeowner John Doe at 1042 Maple Drive, Denver CO 80203. Policy HO3-847291. Found heavy impact damage on south roof slope with multiple punctured shingles. Drywall ceiling in master bedroom sagging with active water drip. Contact phone (303) 555-0199."),
@@ -28,15 +31,27 @@ public struct AdjusterCaptureView: View {
                     HStack {
                         Image(systemName: networkMonitor.isOnline ? "antenna.radiowaves.left.and.right" : "airplane")
                             .foregroundColor(networkMonitor.isOnline ? .green : .orange)
-                        Text(networkMonitor.isOnline ? "Online: Firestore Sync Ready" : "Offline / Dead Zone: Local Disk Queue Active")
+                        Text(connectionStatus)
                             .font(.caption)
                             .fontWeight(.semibold)
                             .foregroundColor(.white)
                         Spacer()
+                        if syncError != nil {
+                            Button("Retry Sync") { Task { await syncPendingClaims() } }
+                                .font(.caption)
+                                .disabled(isSyncing || !networkMonitor.isOnline)
+                        }
                     }
                     .padding(10)
                     .background(networkMonitor.isOnline ? Color.green.opacity(0.15) : Color.orange.opacity(0.15))
                     .cornerRadius(8)
+
+                    if let syncError {
+                        Text(syncError)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
                     if let errorMessage = errorMessage {
                         HStack(spacing: 8) {
@@ -72,6 +87,7 @@ public struct AdjusterCaptureView: View {
                                 }
                             }
                         }
+                        .disabled(isRunningAirlock)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -91,9 +107,11 @@ public struct AdjusterCaptureView: View {
                                 .fontWeight(.bold)
                                 .foregroundColor(speechRecognizer.isRecording ? .red : .cyan)
                             }
+                            .disabled(isRunningAirlock)
                         }
 
                         TextEditor(text: $noteText)
+                            .accessibilityLabel("Field observation note")
                             .frame(height: 110)
                             .padding(8)
                             .background(Color.black.opacity(0.4))
@@ -103,13 +121,14 @@ public struct AdjusterCaptureView: View {
                                 RoundedRectangle(cornerRadius: 8)
                                     .stroke(Color.gray.opacity(0.2), lineWidth: 1)
                             )
+                            .disabled(isRunningAirlock)
                     }
 
                     // Process Button
-                    Button(action: runLocalAirlock) {
+                    Button(action: { Task { await runLocalAirlock() } }) {
                         HStack {
                             Image(systemName: "lock.shield.fill")
-                            Text("Run On-Device Airlock & Triage")
+                            Text(isRunningAirlock ? "Reviewing on this device…" : "Run On-Device Airlock & Triage")
                         }
                         .font(.subheadline)
                         .fontWeight(.bold)
@@ -119,7 +138,7 @@ public struct AdjusterCaptureView: View {
                         .background(!noteText.isEmpty ? Color.blue : Color.gray.opacity(0.3))
                         .cornerRadius(8)
                     }
-                    .disabled(noteText.isEmpty)
+                    .disabled(noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isRunningAirlock || speechRecognizer.isRecording)
 
                     // Damage Ticket View (if generated)
                     if let ticket = activeDamageTicket {
@@ -171,21 +190,27 @@ public struct AdjusterCaptureView: View {
             }
             .background(Color(red: 0.05, green: 0.07, blue: 0.10).ignoresSafeArea())
             .navigationTitle("ClaimBridge Field")
-            .onAppear {
-                FirebaseSyncService.ensureAnonymousUid { uid in
-                    if let uid = uid {
-                        self.currentUid = uid
-                    }
+            .task {
+                guard !queueLoaded else { return }
+                do {
+                    claims = try ClaimOutbox.load()
+                    queueLoaded = true
+                    await syncPendingClaims()
+                } catch {
+                    errorMessage = "The local claim queue could not be opened."
                 }
+            }
+            .onReceive(networkMonitor.$isOnline) { online in
+                if online { Task { await syncPendingClaims() } }
             }
             .sheet(isPresented: $showingReviewSheet) {
                 if let res = activeAirlockResult {
                     AirlockReviewSheet(
-                        rawNote: noteText,
                         airlockResult: res,
+                        canQueue: isSyntheticPreset && queueLoaded,
+                        queueError: errorMessage,
                         onConfirm: {
-                            commitClaim(res)
-                            showingReviewSheet = false
+                            if commitClaim(res) { showingReviewSheet = false }
                         },
                         onCancel: {
                             showingReviewSheet = false
@@ -194,6 +219,18 @@ public struct AdjusterCaptureView: View {
                 }
             }
         }
+    }
+
+    private var connectionStatus: String {
+        guard FirebaseSyncService.isConfigured else { return "Local queue · Firebase unavailable" }
+        guard networkMonitor.isOnline else { return "Offline · Local disk queue active" }
+        if syncError != nil { return "Sync paused · Claims saved locally" }
+        if isSyncing { return "Syncing queued claims…" }
+        return FirebaseSyncService.usesLocalEmulators ? "Online · Local Firebase emulator" : "Online · Firebase configured"
+    }
+
+    private var isSyntheticPreset: Bool {
+        presetScenarios.contains { $0.note == noteText }
     }
 
     private func toggleRecording() {
@@ -211,11 +248,15 @@ public struct AdjusterCaptureView: View {
         }
     }
 
-    private func runLocalAirlock() {
-        guard !noteText.isEmpty else { return }
+    @MainActor
+    private func runLocalAirlock() async {
+        guard !noteText.isEmpty, !isRunningAirlock else { return }
+        isRunningAirlock = true
+        defer { isRunningAirlock = false }
         errorMessage = nil
         do {
-            let airlockRes = try AppleAirlockService.executeAirlock(rawNote: noteText)
+            let passphrase = isSyntheticPreset ? "STORM-2026-VAULT" : UUID().uuidString
+            let airlockRes = try await AppleAirlockService.executeAdaptiveAirlock(rawNote: noteText, passphrase: passphrase)
             let ticket = FieldTriageService.triageClaim(sanitizedNote: airlockRes.redactedText)
             self.activeAirlockResult = airlockRes
             self.activeDamageTicket = ticket
@@ -226,18 +267,19 @@ public struct AdjusterCaptureView: View {
         }
     }
 
-    private func commitClaim(_ res: AirlockResult) {
+    private func commitClaim(_ res: AirlockResult) -> Bool {
+        guard isSyntheticPreset, queueLoaded else { return false }
         errorMessage = nil
-        let newClaimId = "clm_ios_\(Int(Date().timeIntervalSince1970))"
+        let newClaimId = "clm_ios_\(UUID().uuidString.prefix(12).lowercased())"
         let nowIso = ISO8601DateFormatter().string(from: Date())
         let claim = Claim(
             claimId: newClaimId,
             workspaceId: FirebaseWorkspaceConfig.defaultWorkspaceId,
-            createdByUid: currentUid,
+            createdByUid: "",
             sourcePlatform: "ios",
             createdAt: nowIso,
             updatedAt: nowIso,
-            status: networkMonitor.isOnline ? .synced : .triagedOffline,
+            status: .triagedOffline,
             sanitizedNote: res.redactedText,
             airlockVerified: true,
             requiresManualReview: false,
@@ -246,11 +288,45 @@ public struct AdjusterCaptureView: View {
         )
 
         do {
-            try FirebaseSyncService.queueClaimForSync(claim)
-            claims.insert(claim, at: 0)
+            try FirebaseSyncService.validate(claim)
+            let updated = [claim] + claims
+            try ClaimOutbox.save(updated)
+            claims = updated
             noteText = ""
+            Task { await syncPendingClaims() }
+            return true
         } catch {
-            self.errorMessage = error.localizedDescription
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    @MainActor
+    private func syncPendingClaims() async {
+        guard queueLoaded, FirebaseSyncService.isConfigured, networkMonitor.isOnline,
+              !isSyncing, claims.contains(where: { $0.status == .triagedOffline }) else { return }
+        isSyncing = true
+        syncError = nil
+        defer { isSyncing = false }
+
+        do {
+            let uid = try await FirebaseSyncService.authenticatedUid()
+            while networkMonitor.isOnline,
+                  var claim = claims.last(where: { $0.status == .triagedOffline }) {
+                claim.createdByUid = uid
+                claim.status = .synced
+                claim.updatedAt = ISO8601DateFormatter().string(from: Date())
+                try await FirebaseSyncService.sync(claim)
+                let updated = claims.map { $0.id == claim.id ? claim : $0 }
+                try ClaimOutbox.save(updated)
+                claims = updated
+            }
+        } catch {
+            syncError = "Firestore did not acknowledge the handoff. Your claims are saved on this device."
+            if FirebaseSyncService.usesLocalEmulators {
+                let failure = error as NSError
+                syncError? += " (\(failure.domain) \(failure.code))"
+            }
         }
     }
 }

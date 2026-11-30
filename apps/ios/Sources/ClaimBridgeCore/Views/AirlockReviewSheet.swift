@@ -1,21 +1,24 @@
 import SwiftUI
 
 public struct AirlockReviewSheet: View {
-    public let rawNote: String
     public let airlockResult: AirlockResult
+    public let canQueue: Bool
+    public let queueError: String?
     public let onConfirm: () -> Void
     public let onCancel: () -> Void
 
     @State private var hasConfirmedReview = false
 
     public init(
-        rawNote: String,
         airlockResult: AirlockResult,
+        canQueue: Bool,
+        queueError: String?,
         onConfirm: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
-        self.rawNote = rawNote
         self.airlockResult = airlockResult
+        self.canQueue = canQueue
+        self.queueError = queueError
         self.onConfirm = onConfirm
         self.onCancel = onCancel
     }
@@ -33,7 +36,7 @@ public struct AirlockReviewSheet: View {
                             Text("Zero-Knowledge Privacy Airlock")
                                 .font(.headline)
                                 .foregroundColor(.white)
-                            Text("PII replaced locally (\(airlockResult.provenance.modelLabel)). \(airlockResult.provenance.bytesSentToCloud) B sent to cloud.")
+                            Text("\(airlockResult.provenance.modelLabel) · \(airlockResult.provenance.bytesSentToCloud) B AI payload to cloud")
                                 .font(.caption)
                                 .foregroundColor(.gray)
                         }
@@ -45,7 +48,7 @@ public struct AirlockReviewSheet: View {
 
                     // Sanitized Text
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("SANITIZED NOTE (CLOUD-SAFE)")
+                        Text("PROPOSED REDACTION")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(.cyan)
 
@@ -83,40 +86,47 @@ public struct AirlockReviewSheet: View {
 
                     // Fail-Closed Confirmation
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .top) {
+                        if canQueue {
                             Button(action: { hasConfirmedReview.toggle() }) {
-                                Image(systemName: hasConfirmedReview ? "checkmark.square.fill" : "square")
-                                    .foregroundColor(hasConfirmedReview ? .green : .orange)
-                                    .font(.title3)
+                                HStack(alignment: .top) {
+                                    Image(systemName: hasConfirmedReview ? "checkmark.square.fill" : "square")
+                                        .foregroundColor(hasConfirmedReview ? .green : .orange)
+                                        .font(.title3)
+                                    Text("I reviewed the redacted note and found no remaining homeowner PII.")
+                                        .font(.caption)
+                                        .foregroundColor(.white)
+                                }
                             }
-                            Text("I confirm the sanitized note contains zero unredacted homeowner PII before cloud sync.")
+                        } else {
+                            Text("Local preview. The shared demo queue accepts only the supplied synthetic presets.")
                                 .font(.caption)
-                                .foregroundColor(.white)
+                                .foregroundColor(.orange)
                         }
                     }
                     .padding(12)
                     .background(Color.orange.opacity(0.1))
                     .cornerRadius(8)
 
-                    // Action Button
-                    Button(action: {
-                        if hasConfirmedReview {
-                            onConfirm()
-                        }
-                    }) {
-                        HStack {
-                            Image(systemName: "arrow.up.circle.fill")
-                            Text("Confirm & Queue Claim")
-                        }
-                        .font(.subheadline)
-                        .fontWeight(.bold)
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(hasConfirmedReview ? Color.blue : Color.gray.opacity(0.3))
-                        .cornerRadius(8)
+                    if let queueError {
+                        Text(queueError).font(.caption).foregroundColor(.red)
                     }
-                    .disabled(!hasConfirmedReview)
+
+                    if canQueue {
+                        Button(action: onConfirm) {
+                            HStack {
+                                Image(systemName: "arrow.up.circle.fill")
+                                Text("Confirm & Queue Claim")
+                            }
+                            .font(.subheadline)
+                            .fontWeight(.bold)
+                            .foregroundColor(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(hasConfirmedReview ? Color.blue : Color.gray.opacity(0.3))
+                            .cornerRadius(8)
+                        }
+                        .disabled(!hasConfirmedReview)
+                    }
                 }
                 .padding()
             }

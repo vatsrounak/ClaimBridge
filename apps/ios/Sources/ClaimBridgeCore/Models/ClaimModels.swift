@@ -203,7 +203,7 @@ public struct Claim: Identifiable, Codable, Equatable {
     public var id: String { claimId }
     public let claimId: String
     public let workspaceId: String
-    public let createdByUid: String
+    public internal(set) var createdByUid: String
     public let sourcePlatform: String
     public let createdAt: String
     public var updatedAt: String

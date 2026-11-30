@@ -50,7 +50,7 @@ public struct TelemetryHUDView: View {
 
             HStack {
                 VStack(alignment: .leading) {
-                    Text("CLOUD PAYLOAD")
+                    Text("AI INPUT TO CLOUD")
                         .font(.system(size: 9, weight: .medium, design: .monospaced))
                         .foregroundColor(.gray)
                     Text(provenance.map { "\($0.bytesSentToCloud) B to Cloud" } ?? "—")

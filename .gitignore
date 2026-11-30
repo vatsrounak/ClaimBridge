@@ -57,6 +57,7 @@ DerivedData/
 *.xccheckout
 .build/
 Packages/
+.swiftpm/
 *.ipa
 *.dSYM.zip
 *.dSYM
