@@ -11,7 +11,7 @@
 
 ## Judge Quickstart
 
-Run the browser demo from a fresh clone.
+Run the browser demo from a fresh clone using the included synthetic claims. The starter preview runs without a Firebase project.
 
 ```bash
 cd apps/web
@@ -23,8 +23,8 @@ npm run preview
 1. Open [the local Command Center](http://127.0.0.1:4173/) in Chrome. Select the **Starter sample** hail claim to inspect the tokenized field note and a sample coverage memo with source excerpts.
 2. Select **Unlock PII Vault**, use the displayed synthetic sample key, and select **Rehydrated** to see the original fixture values restored in the browser.
 3. Open **Interactive Web Airlock Sandbox**, choose a synthetic preset, and run the airlock. Review the redacted note before promoting it to the queue.
-4. Run **Desk Triage**, then open **Telemetry HUD** to see the actual execution source, latency and measured AI input to the cloud. Chrome uses Gemini Nano when available. Local rules are labeled when used.
-5. Use the simulator handoff below to record a fresh claim moving from iOS to the browser. A configured Firebase AI Logic project is required to generate a live policy memo.
+4. Run **Desk Triage**, then open **Telemetry HUD** to see the actual execution source, latency and measured AI input to the cloud. The standalone preview uses Chrome’s local model when available and labels the rules fallback. In the live configuration, Chrome desk triage runs through Firebase AI Logic.
+5. Follow the [iPhone simulator handoff](#5-run-the-iphone-simulator-and-local-firebase-handoff) to send a new claim from iOS to the browser. Use the [live Chrome setup](#6-reproduce-the-live-chrome-demo) to run Firebase AI Logic and generate a fresh policy memo.
 
 ---
 
@@ -92,7 +92,7 @@ flowchart LR
 
 ### 4. Verifiable Telemetry & Observability (Core Invariant F)
 - No fake badges or hardcoded latencies.
-- The Telemetry HUD binds strictly to actual SDK metadata (`response.inferenceSource`), high-resolution monotonic clocks (`performance.now()`), and serialized outgoing HTTP byte counts (`0 B to Cloud` for local operations).
+- The Telemetry HUD binds strictly to actual SDK metadata (`response.inferenceSource`), high-resolution monotonic clocks (`performance.now()`), and the UTF-8 size of the claim and policy text supplied to cloud inference. Local AI runs show `0 B` for model input. Firestore traffic is separate.
 
 ---
 
@@ -132,16 +132,16 @@ ClaimBridge/
 
 | Component | Responsibility | Verified Source Code Link |
 | :--- | :--- | :--- |
-| **3-Mode AI Engine** | `firebase/ai` routing (`ONLY_ON_DEVICE`, `PREFER_ON_DEVICE`, `ONLY_IN_CLOUD`) | [apps/web/src/ai/hybridEngine.ts](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/web/src/ai/hybridEngine.ts) |
-| **Fail-Closed Policy Router** | Blocks unredacted PII from cloud escalation (`D-004`) | [apps/web/src/ai/policyRouter.ts](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/web/src/ai/policyRouter.ts) |
-| **Web Crypto Vault** | PBKDF2 (100k rounds) + AES-256-GCM vault | [apps/web/src/crypto/piiVault.ts](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/web/src/crypto/piiVault.ts) |
-| **Deterministic Airlock** | Local regex & entity tokenization engine | [apps/web/src/ai/deterministicAirlock.ts](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/web/src/ai/deterministicAirlock.ts) |
-| **Citation Validator** | Cross-checks LLM citations against verbatim HO-3 fixture | [apps/web/src/ai/citationValidator.ts](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/web/src/ai/citationValidator.ts) |
-| **Swift CommonCrypto Vault** | Native CommonCrypto + CryptoKit vault matching Web Crypto | [apps/ios/Sources/ClaimBridgeCore/Crypto/PIIVaultCrypto.swift](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/ios/Sources/ClaimBridgeCore/Crypto/PIIVaultCrypto.swift) |
-| **Apple Intelligence Airlock**| On-device PII entity recognition via `NaturalLanguage.NLTagger` | [apps/ios/Sources/ClaimBridgeCore/Airlock/AppleAirlockService.swift](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/ios/Sources/ClaimBridgeCore/Airlock/AppleAirlockService.swift) |
-| **Field Triage Service** | On-device structured damage tickets and missing-evidence nudges | [apps/ios/Sources/ClaimBridgeCore/Triage/FieldTriageService.swift](file:///Users/mac/Documents/ChatGPT/ClaimBridge/apps/ios/Sources/ClaimBridgeCore/Triage/FieldTriageService.swift) |
-| **Anti-PII Firestore Rules** | Rejects writes containing `rawNote`, `ssn`, `phone`, `email`, etc. | [firestore.rules](file:///Users/mac/Documents/ChatGPT/ClaimBridge/firestore.rules) |
-| **Canonical HO-3 Policy** | 11.5 KB standard Homeowners policy fixture | [shared/fixtures/policy-ho3-standard.txt](file:///Users/mac/Documents/ChatGPT/ClaimBridge/shared/fixtures/policy-ho3-standard.txt) |
+| **3-Mode AI Engine** | `firebase/ai` routing (`ONLY_ON_DEVICE`, `PREFER_ON_DEVICE`, `ONLY_IN_CLOUD`) | [apps/web/src/ai/hybridEngine.ts](apps/web/src/ai/hybridEngine.ts) |
+| **Fail-Closed Policy Router** | Blocks unredacted PII from cloud escalation (`D-004`) | [apps/web/src/ai/policyRouter.ts](apps/web/src/ai/policyRouter.ts) |
+| **Web Crypto Vault** | PBKDF2 (100k rounds) + AES-256-GCM vault | [apps/web/src/crypto/piiVault.ts](apps/web/src/crypto/piiVault.ts) |
+| **Deterministic Airlock** | Local regex & entity tokenization engine | [apps/web/src/ai/deterministicAirlock.ts](apps/web/src/ai/deterministicAirlock.ts) |
+| **Citation Validator** | Cross-checks LLM citations against verbatim HO-3 fixture | [apps/web/src/ai/citationValidator.ts](apps/web/src/ai/citationValidator.ts) |
+| **Swift CommonCrypto Vault** | Native CommonCrypto + CryptoKit vault matching Web Crypto | [apps/ios/Sources/ClaimBridgeCore/Crypto/PIIVaultCrypto.swift](apps/ios/Sources/ClaimBridgeCore/Crypto/PIIVaultCrypto.swift) |
+| **Apple Intelligence Airlock**| On-device PII entity recognition via `NaturalLanguage.NLTagger` | [apps/ios/Sources/ClaimBridgeCore/Airlock/AppleAirlockService.swift](apps/ios/Sources/ClaimBridgeCore/Airlock/AppleAirlockService.swift) |
+| **Field Triage Service** | On-device structured damage tickets and missing-evidence nudges | [apps/ios/Sources/ClaimBridgeCore/Triage/FieldTriageService.swift](apps/ios/Sources/ClaimBridgeCore/Triage/FieldTriageService.swift) |
+| **Anti-PII Firestore Rules** | Rejects writes containing `rawNote`, `ssn`, `phone`, `email`, etc. | [firestore.rules](firestore.rules) |
+| **Canonical HO-3 Policy** | 11.5 KB standard Homeowners policy fixture | [shared/fixtures/policy-ho3-standard.txt](shared/fixtures/policy-ho3-standard.txt) |
 
 ---
 
@@ -167,9 +167,9 @@ ClaimBridge/
 ## Local Developer & Reproduction Guide
 
 ### Prerequisites
-- Node.js `v20+` (tested on Node `v25.2.0`, npm `11.6.2`)
+- Node.js 22.18+ for running the TypeScript test imports directly (tested on Node 25.2.0 and npm 11.6.2)
 - macOS 13+ (tested on macOS Sequoia arm64 with Swift `6.2.3` Command Line Tools)
-- Google Chrome Desktop (v131+)
+- [Chrome Desktop 139 or later with the on-device model available](https://firebase.google.com/docs/ai-logic/hybrid/web/get-started) for Firebase AI Logic local inference.
 
 ### 1. Run the Web Underwriter Command Center
 ```bash
@@ -226,7 +226,11 @@ VITE_FIREBASE_EMULATORS=true npm run dev -- --host 127.0.0.1 --port 4181
 3. Open [the emulator-backed Command Center](http://127.0.0.1:4181/) in Chrome. Load a synthetic preset on iOS, review the redaction, and select **Confirm & Queue Claim**. Select the new `clm_ios_…` claim in Chrome and verify **Received from Firestore**.
 4. Run `npm run test:firestore` inside `apps/web` with the emulators running to exercise the deployed-in-emulator rules using separate anonymous sessions.
 
-For a live Firebase project, place the locally downloaded iOS configuration at `apps/ios/ClaimBridge/GoogleService-Info.plist` and configure the web app through `apps/web/.env.local`. Use the Firebase project for both clients and omit the emulator switches. The shared demo workspace accepts supplied synthetic presets only in the app. Edited notes stay in local preview.
+### 6. Reproduce the Live Chrome Demo
+
+Use a Firebase project you control. Enable Anonymous Authentication, create a Firestore database, and configure Firebase AI Logic with the Gemini Developer API and App Check. Copy `apps/web/.env.example` to `apps/web/.env.local` and enter the values from your Firebase web app configuration. Run `npm run dev -- --host 127.0.0.1` from `apps/web` with emulator mode disabled. Open the local URL in Chrome and use the starter hail claim for desk triage and policy synthesis.
+
+For the iOS handoff, also place the downloaded configuration at `apps/ios/ClaimBridge/GoogleService-Info.plist` and run the Xcode app without `--firebase-emulators`. Both clients use the same Firebase project. When using membership-only Firestore rules, add both test users under `workspaces/demo-storm-nov2026/members`. The workspace shortcut in the repo rules is intended for synthetic demo data. Edited notes stay in local preview.
 
 Live policy synthesis requires [Firebase AI Logic with the Gemini Developer API](https://firebase.google.com/docs/ai-logic/get-started?platform=web) and [Firebase App Check](https://firebase.google.com/docs/ai-logic/app-check). On localhost, set `VITE_FIREBASE_APPCHECK_DEBUG_TOKEN=true` and register the browser-generated token privately in the Firebase console. For a hosted deployment, set `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` to the public site key registered with App Check for the hosting domain.
 
