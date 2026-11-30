@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { collection, doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { collection, doc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
 import type { Claim, TelemetryEvent } from './types.ts';
 import { PRESEEDED_CLAIMS } from './data/preseededClaims.ts';
 import { POLICY_HO3_FULL_TEXT } from './data/policyHo3.ts';
@@ -14,11 +14,14 @@ import { runDeskTriage, runDeepPolicySynthesis } from './ai/hybridEngine.ts';
 import {
   getFirebaseDb,
   initializeAnonymousAuth,
+  isCloudAiConfigured,
   isFirebaseConfigured,
+  usesFirebaseEmulators,
 } from './firebase/init.ts';
 import { refreshRemoteConfig } from './firebase/remoteConfig.ts';
 
 const WORKSPACE_ID = 'demo-storm-nov2026';
+const STARTER_CLAIM_IDS = new Set(PRESEEDED_CLAIMS.map((claim) => claim.claimId));
 
 export default function App() {
   const [claims, setClaims] = useState<Claim[]>(PRESEEDED_CLAIMS);
@@ -27,12 +30,18 @@ export default function App() {
   );
   const [activeView, setActiveView] = useState<'queue' | 'sandbox'>('queue');
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
-  const [currentUid, setCurrentUid] = useState<string>('anon_chrome_adjuster');
+  const [currentUid, setCurrentUid] = useState<string | null>(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState(
+    isFirebaseConfigured() ? 'Connecting to Firebase…' : 'Sample mode · Firebase unavailable'
+  );
+  const [syncedClaimIds, setSyncedClaimIds] = useState<Set<string>>(new Set());
 
   // Cryptographic Vault State
-  const [passphrase, setPassphrase] = useState<string>('STORM-2026-VAULT');
-  const [isVaultUnlocked, setIsVaultUnlocked] = useState<boolean>(false);
-  const [unlockedPiiMap, setUnlockedPiiMap] = useState<Record<string, string> | null>(null);
+  const [unlockedVault, setUnlockedVault] = useState<{
+    claimId: string;
+    ciphertext: string;
+    map: Record<string, string>;
+  } | null>(null);
   const [isPassphraseModalOpen, setIsPassphraseModalOpen] = useState<boolean>(false);
   const [passphraseError, setPassphraseError] = useState<string | null>(null);
 
@@ -65,16 +74,18 @@ export default function App() {
 
     let unsubscribe: (() => void) | undefined;
     let cancelled = false;
+    let confirmedIds = new Set<string>();
 
     (async () => {
       const user = await initializeAnonymousAuth();
       if (cancelled) return;
-      if (user) {
-        setCurrentUid(user.uid);
+      if (!user) {
+        setWorkspaceStatus('Firebase sign-in failed · showing local claims');
+        return;
       }
+      setCurrentUid(user.uid);
 
-      await refreshRemoteConfig();
-      if (cancelled) return;
+      void refreshRemoteConfig();
 
       const db = getFirebaseDb();
       if (!db) return;
@@ -82,20 +93,34 @@ export default function App() {
       const claimsCol = collection(db, 'workspaces', WORKSPACE_ID, 'claims');
       unsubscribe = onSnapshot(
         claimsCol,
+        { includeMetadataChanges: true },
         (snapshot) => {
-          if (snapshot.empty) return;
-          const syncedClaims = snapshot.docs.map((d) => d.data() as Claim);
+          const previousIds = confirmedIds;
+          if (!snapshot.metadata.fromCache) {
+            confirmedIds = new Set(snapshot.docs
+              .filter((item) => previousIds.has(item.id) || !item.metadata.hasPendingWrites)
+              .map((item) => item.id));
+            setSyncedClaimIds(confirmedIds);
+            setWorkspaceStatus(usesFirebaseEmulators ? 'Local Firebase emulator' : 'Firebase workspace connected');
+          }
+          const currentIds = confirmedIds;
           setClaims((prev) => {
-            const byId = new Map<string, Claim>();
-            for (const c of prev) byId.set(c.claimId, c);
-            for (const c of syncedClaims) byId.set(c.claimId, c);
+            const byId = new Map(prev.map((claim) => [claim.claimId, claim]));
+            for (const id of previousIds) {
+              if (!currentIds.has(id) && !STARTER_CLAIM_IDS.has(id)) byId.delete(id);
+            }
+            for (const item of snapshot.docs) {
+              const claim = item.data() as Claim;
+              if (item.metadata.hasPendingWrites && byId.get(claim.claimId)?.status === 'triaged_offline') continue;
+              byId.set(claim.claimId, claim);
+            }
             return Array.from(byId.values()).sort((a, b) =>
               b.updatedAt.localeCompare(a.updatedAt)
             );
           });
         },
         (err) => {
-          console.warn('Firestore workspace listener error:', err);
+          setWorkspaceStatus(`Firestore sync failed (${err.code}) · showing local claims`);
         }
       );
     })();
@@ -106,14 +131,18 @@ export default function App() {
     };
   }, []);
 
-  const persistClaimToFirestore = async (claim: Claim) => {
+  const persistClaimToFirestore = async (claim: Claim, changes?: Partial<Claim>) => {
     const db = getFirebaseDb();
-    if (!db) return;
+    if (!db || !currentUid || STARTER_CLAIM_IDS.has(claim.claimId)) return;
     try {
       const claimRef = doc(db, 'workspaces', claim.workspaceId, 'claims', claim.claimId);
-      await setDoc(claimRef, claim, { merge: true });
+      if (changes) {
+        await updateDoc(claimRef, changes);
+      } else {
+        await setDoc(claimRef, { ...claim, status: 'synced' });
+      }
     } catch (err) {
-      console.warn('Firestore claim sync deferred/failed:', err);
+      setWorkspaceStatus('Claim sync failed · latest changes are local');
     }
   };
 
@@ -129,35 +158,23 @@ export default function App() {
   };
 
   const selectedClaim = claims.find((c) => c.claimId === selectedClaimId) || claims[0];
+  const isStarterClaim = Boolean(selectedClaim && STARTER_CLAIM_IDS.has(selectedClaim.claimId));
+  const unlockedPiiMap = unlockedVault && unlockedVault.claimId === selectedClaim?.claimId &&
+    unlockedVault.ciphertext === selectedClaim.encryptedPiiVault.ciphertextB64 ? unlockedVault.map : null;
+  const isVaultUnlocked = unlockedPiiMap !== null;
 
-  // Try decrypting active claim's vault whenever selection or passphrase changes (if unlocked)
-  useEffect(() => {
+  const handleSelectClaim = (id: string) => {
+    setSelectedClaimId(id);
     setActionError(null);
-    if (isVaultUnlocked && selectedClaim?.encryptedPiiVault && passphrase) {
-      decryptPiiVault(selectedClaim.encryptedPiiVault, passphrase)
-        .then((map) => {
-          setUnlockedPiiMap(map);
-          setPassphraseError(null);
-        })
-        .catch(() => {
-          setUnlockedPiiMap(null);
-          setPassphraseError('Decryption failed for selected claim. Passphrase may not match.');
-        });
-    }
-  }, [selectedClaimId, isVaultUnlocked, passphrase, selectedClaim]);
+    setUnlockedVault(null);
+  };
 
   const handleSavePassphrase = async (newPass: string) => {
-    setPassphrase(newPass);
-    if (!selectedClaim?.encryptedPiiVault) {
-      setIsVaultUnlocked(true);
-      setIsPassphraseModalOpen(false);
-      return;
-    }
+    if (!selectedClaim) return;
 
     try {
       const map = await decryptPiiVault(selectedClaim.encryptedPiiVault, newPass);
-      setUnlockedPiiMap(map);
-      setIsVaultUnlocked(true);
+      setUnlockedVault({ claimId: selectedClaim.claimId, ciphertext: selectedClaim.encryptedPiiVault.ciphertextB64, map });
       setPassphraseError(null);
       setIsPassphraseModalOpen(false);
     } catch {
@@ -167,9 +184,9 @@ export default function App() {
 
   const handleToggleUnlock = () => {
     if (isVaultUnlocked) {
-      setIsVaultUnlocked(false);
-      setUnlockedPiiMap(null);
+      setUnlockedVault(null);
     } else {
+      setPassphraseError(null);
       setIsPassphraseModalOpen(true);
     }
   };
@@ -195,20 +212,18 @@ export default function App() {
         airlockVerified: claim.airlockVerified,
       });
 
-      const updatedClaim: Claim = {
-        ...claim,
+      const update: Partial<Claim> = {
         deskTriage: result.data,
-        status: claim.status === 'triaged_offline' ? 'synced' : claim.status,
         updatedAt: new Date().toISOString(),
       };
 
       setClaims((prev) =>
-        prev.map((c) => (c.claimId === claimId ? updatedClaim : c))
+        prev.map((c) => (c.claimId === claimId ? { ...c, ...update } : c))
       );
-      void persistClaimToFirestore(updatedClaim);
+      void persistClaimToFirestore(claim, update);
 
       handleRecordTelemetry({
-        id: `tel_${Date.now()}`,
+        id: `tel_${crypto.randomUUID()}`,
         timestamp: new Date().toISOString(),
         platform: 'web',
         stage: 'desk_triage',
@@ -241,20 +256,19 @@ export default function App() {
         claim.airlockVerified
       );
 
-      const updatedClaim: Claim = {
-        ...claim,
+      const update: Partial<Claim> = {
         coverageAnalysis: result.data,
         status: 'coverage_synthesized',
         updatedAt: new Date().toISOString(),
       };
 
       setClaims((prev) =>
-        prev.map((c) => (c.claimId === claimId ? updatedClaim : c))
+        prev.map((c) => (c.claimId === claimId ? { ...c, ...update } : c))
       );
-      void persistClaimToFirestore(updatedClaim);
+      void persistClaimToFirestore(claim, update);
 
       handleRecordTelemetry({
-        id: `tel_${Date.now()}`,
+        id: `tel_${crypto.randomUUID()}`,
         timestamp: new Date().toISOString(),
         platform: 'web',
         stage: 'policy_synthesis',
@@ -274,9 +288,9 @@ export default function App() {
   };
 
   const handlePromoteClaim = (newClaim: Claim) => {
-    const claimWithUid: Claim = { ...newClaim, createdByUid: currentUid };
+    const claimWithUid: Claim = { ...newClaim, createdByUid: currentUid ?? '' };
     setClaims((prev) => [claimWithUid, ...prev]);
-    setSelectedClaimId(claimWithUid.claimId);
+    handleSelectClaim(claimWithUid.claimId);
     setActiveView('queue');
     void persistClaimToFirestore(claimWithUid);
   };
@@ -293,6 +307,9 @@ export default function App() {
         setActiveView={setActiveView}
         isOnline={isOnline}
       />
+      <p role="status" className="border-b border-slate-800 px-6 py-2 text-xs text-slate-400">
+        {workspaceStatus}
+      </p>
 
       <main className="flex-1 flex overflow-hidden">
         {activeView === 'queue' ? (
@@ -300,14 +317,17 @@ export default function App() {
             <ClaimQueueSidebar
               claims={claims}
               selectedClaimId={selectedClaim?.claimId || null}
-              onSelectClaim={(id) => setSelectedClaimId(id)}
+              onSelectClaim={handleSelectClaim}
             />
             {selectedClaim ? (
               <ClaimDetailWorkspace
+                key={selectedClaim.claimId}
                 claim={selectedClaim}
+                origin={isStarterClaim ? 'starter' : syncedClaimIds.has(selectedClaim.claimId) ? 'synced' : 'local'}
+                cloudAiConfigured={isCloudAiConfigured()}
                 isVaultUnlocked={isVaultUnlocked}
                 unlockedPiiMap={unlockedPiiMap}
-                onOpenPassphraseModal={() => setIsPassphraseModalOpen(true)}
+                onOpenPassphraseModal={handleToggleUnlock}
                 onRunDeskTriage={handleRunDeskTriage}
                 onRunPolicySynthesis={handleRunPolicySynthesis}
                 isProcessingTriage={isProcessingTriage}
@@ -323,7 +343,6 @@ export default function App() {
           </>
         ) : (
           <WebAirlockSandbox
-            passphrase={passphrase}
             onPromoteClaim={handlePromoteClaim}
             onRecordTelemetry={handleRecordTelemetry}
           />
@@ -337,13 +356,12 @@ export default function App() {
         onClearEvents={handleClearEvents}
       />
 
-      <PassphraseModal
+      {isPassphraseModalOpen && <PassphraseModal
         isOpen={isPassphraseModalOpen}
         onClose={() => setIsPassphraseModalOpen(false)}
-        currentPassphrase={passphrase}
         onSavePassphrase={handleSavePassphrase}
         error={passphraseError}
-      />
+      />}
     </div>
   );
 }

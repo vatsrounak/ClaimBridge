@@ -10,7 +10,10 @@ export interface AirlockResult extends PiiAirlockOutput {
   entityCount: number;
 }
 
-export function executeDeterministicAirlock(rawText: string): AirlockResult {
+export function executeDeterministicAirlock(
+  rawText: string,
+  additionalEntities: Array<Pick<PiiAirlockEntity, 'originalValue' | 'entityType'>> = []
+): AirlockResult {
   const piiMap: Record<string, string> = {};
   const entities: PiiAirlockEntity[] = [];
   let redacted = rawText;
@@ -69,6 +72,16 @@ export function executeDeterministicAirlock(rawText: string): AirlockResult {
       return `${prefix}${token}`;
     }
   );
+
+  for (const { originalValue, entityType } of additionalEntities) {
+    if (typeof originalValue !== 'string' || originalValue.trim().length < 2 ||
+        !Object.hasOwn(counters, entityType) || /[\[\]]/.test(originalValue)) continue;
+    const escaped = originalValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const exactSpan = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'gu');
+    redacted = redacted.split(/(\[[A-Z_]+_\d+\])/).map((part, index) =>
+      index % 2 === 1 ? part : part.replace(exactSpan, (value) => registerEntity(value, entityType))
+    ).join('');
+  }
 
   const entityCount = Object.keys(piiMap).length;
 

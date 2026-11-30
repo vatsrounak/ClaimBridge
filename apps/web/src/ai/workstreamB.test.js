@@ -8,8 +8,9 @@ import { decryptPiiVault } from '../crypto/piiVault.ts';
 import { PRESEEDED_CLAIMS } from '../data/preseededClaims.ts';
 import { POLICY_HO3_FULL_TEXT } from '../data/policyHo3.ts';
 import { executeDeterministicAirlock } from './deterministicAirlock.ts';
+import { runDeskTriage } from './hybridEngine.ts';
 import { assertSafeForCloudDispatch, PolicyRoutingViolationError } from './policyRouter.ts';
-import { validateCoverageMemoCitations } from './citationValidator.ts';
+import { findPolicyExcerpt, validateCoverageMemoCitations } from './citationValidator.ts';
 import {
   PII_AIRLOCK_SCHEMA,
   DAMAGE_TICKET_SCHEMA,
@@ -120,6 +121,29 @@ test('Adversarial Test P1 (Citation Validator): verifies canonical HO-3 clauses 
   assert.equal(validated.clauseCitations[0].verificationStatus, 'VERIFIED');
   assert.equal(validated.clauseCitations[1].verificationStatus, 'VERIFIED');
   assert.equal(validated.clauseCitations[2].verificationStatus, 'UNVERIFIED_CITATION');
+  assert.match(findPolicyExcerpt('§2.c(8)', canonicalFixture).text, /ONLY IF the building first sustains direct physical damage/);
+  assert.equal(findPolicyExcerpt('§2.c', canonicalFixture), null);
+  assert.equal(findPolicyExcerpt('Peril 50', canonicalFixture), null);
+});
+
+test('Model entity suggestions preserve the original wording outside exact redactions', () => {
+  const rawNote = 'Homeowner John Doe called A. J. while inspecting a hail-damaged roof.';
+  const result = executeDeterministicAirlock(rawNote, [
+    { originalValue: 'A. J.', entityType: 'OTHER' },
+    { originalValue: 'invented value', entityType: 'OTHER' },
+    { originalValue: 'POLICYHOLDER_1', entityType: 'OTHER' },
+  ]);
+  assert.equal(result.redactedText, 'Homeowner [POLICYHOLDER_1] called [OTHER_1] while inspecting a hail-damaged roof.');
+  assert.deepEqual(result.piiMap, { '[POLICYHOLDER_1]': 'John Doe', '[OTHER_1]': 'A. J.' });
+});
+
+test('Desk triage has a labeled local route when neither AI engine is configured', async () => {
+  const note = 'Water is dripping through the sagging ceiling at [ADDRESS_1].';
+  await assert.rejects(runDeskTriage(note), /PRIVACY AIRLOCK VIOLATION/);
+  const result = await runDeskTriage(note, { hasVault: true, airlockVerified: true });
+  assert.equal(result.provenance.inferenceSource, 'LOCAL_DETERMINISTIC_FALLBACK');
+  assert.equal(result.provenance.bytesSentToCloud, 0);
+  assert.match(result.data.oneLineBrief, /safety hazard/i);
 });
 
 test('Shared Schema Compatibility: apps/web/src/ai/schemas.ts matches required fields in shared/schemas/*.json', () => {

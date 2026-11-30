@@ -43,21 +43,38 @@ export function validateClauseCitation(
   citation: ClauseCitation,
   canonicalPolicyText: string
 ): ClauseCitation {
-  const normalizedPolicy = normalizeForMatch(canonicalPolicyText);
-  const normalizedSection = normalizeForMatch(citation.section);
+  return {
+    ...citation,
+    verificationStatus: findPolicyExcerpt(citation.section, canonicalPolicyText)
+      ? 'VERIFIED' : 'UNVERIFIED_CITATION',
+  };
+}
 
-  // 1. Direct normalized substring match of the full section identifier
-  if (normalizedSection.length >= 6 && normalizedPolicy.includes(normalizedSection)) {
-    return { ...citation, verificationStatus: 'VERIFIED' };
+export function findPolicyExcerpt(section: string, policy: string): { heading: string; text: string } | null {
+  const lines = policy.split('\n');
+  const bodyStart = lines.lastIndexOf('PART 1: AGREEMENT & CORE DEFINITIONS');
+  const normalizedSection = normalizeForMatch(section);
+  const anchors = extractClauseAnchors(section);
+  const headings = /^(?:SECTION I\s*-\s*(?:PERIL[S]?\b|EXCLUSIONS?\b)|SUBSECTION\s+\d|COVERAGE\s+[A-F]\b|ADDITIONAL (?:PROPERTY )?COVERAGES\b|CONDITION\s+\d)/i;
+  const matchingHeadings = lines.flatMap((line, index) => {
+    const heading = line.trim();
+    if (index <= bodyStart || !headings.test(heading)) return [];
+    const reference = normalizeForMatch(heading);
+    const headingAnchors = extractClauseAnchors(heading);
+    const matches = anchors.length > 0
+      ? anchors.every((anchor) => headingAnchors.includes(anchor))
+      : normalizedSection.length >= 6 && reference === normalizedSection;
+    return matches ? [{ heading, index }] : [];
+  });
+  if (matchingHeadings.length !== 1) return null;
+  const [{ heading, index }] = matchingHeadings;
+  const excerpt: string[] = [];
+  for (const line of lines.slice(index + 1)) {
+    const text = line.trim();
+    if (!text || headings.test(text) || text.startsWith('====')) break;
+    excerpt.push(text);
   }
-
-  // 2. Anchor match: every extracted canonical clause anchor must exist in the policy fixture
-  const anchors = extractClauseAnchors(citation.section);
-  if (anchors.length > 0 && anchors.every((anchor) => normalizedPolicy.includes(anchor))) {
-    return { ...citation, verificationStatus: 'VERIFIED' };
-  }
-
-  return { ...citation, verificationStatus: 'UNVERIFIED_CITATION' };
+  return excerpt.length ? { heading, text: excerpt.join(' ') } : null;
 }
 
 export function validateCoverageMemoCitations(

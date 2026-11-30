@@ -2,7 +2,6 @@ import {
   getGenerativeModel,
   InferenceMode,
   InferenceSource as SdkInferenceSource,
-  type SchemaRequest,
 } from 'firebase/ai';
 import { getFirebaseAI } from '../firebase/init.ts';
 import { getRemoteConfigValues } from '../firebase/remoteConfig.ts';
@@ -20,25 +19,21 @@ import type {
   CloudCoverageMemo,
   InferenceSource,
   PiiAirlockOutput,
+  PiiAirlockEntity,
   RequestedInferenceMode,
 } from '../types.ts';
 
-// Chrome Prompt API type definitions (direct check for UI capability indicator)
-declare global {
-  interface Window {
-    ai?: {
-      languageModel?: {
-        capabilities: () => Promise<{ available: 'readily' | 'after-download' | 'no' }>;
-        create: (options?: {
-          systemPrompt?: string;
-          initialPrompts?: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-        }) => Promise<{
-          prompt: (input: string, options?: { responseConstraint?: object }) => Promise<string>;
-          destroy: () => void;
-        }>;
-      };
-    };
-  }
+interface ChromePromptModel {
+  availability(): Promise<'available' | 'downloadable' | 'downloading' | 'unavailable'>;
+  create(options: { initialPrompts: Array<{ role: 'system'; content: string }> }): Promise<{
+    prompt(input: string, options: { responseConstraint: object; signal: AbortSignal }): Promise<string>;
+    destroy(): void;
+  }>;
+}
+
+function getChromePromptModel(): ChromePromptModel | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as Window & { LanguageModel?: ChromePromptModel }).LanguageModel;
 }
 
 export class AiBackendUnavailableError extends Error {
@@ -58,7 +53,8 @@ function mapSdkInferenceSource(source?: string): InferenceSource {
   if (source === SdkInferenceSource.ON_DEVICE) {
     return 'ON_DEVICE';
   }
-  return 'IN_CLOUD';
+  if (source === SdkInferenceSource.IN_CLOUD) return 'IN_CLOUD';
+  throw new AiBackendUnavailableError('Firebase AI Logic returned no recognized inference source.');
 }
 
 function measureUtf8Bytes(text: string): number {
@@ -69,14 +65,24 @@ function measureUtf8Bytes(text: string): number {
  * Checks whether Chrome Gemini Nano is ready for on-device inference.
  */
 export async function checkChromeNanoAvailability(): Promise<boolean> {
-  if (typeof window === 'undefined' || !window.ai?.languageModel) {
-    return false;
-  }
   try {
-    const caps = await window.ai.languageModel.capabilities();
-    return caps.available === 'readily';
+    return await getChromePromptModel()?.availability() === 'available';
   } catch {
     return false;
+  }
+}
+
+async function promptChrome<T>(systemPrompt: string, input: string, schema: object): Promise<T> {
+  const provider = getChromePromptModel();
+  if (!provider) throw new AiBackendUnavailableError('Chrome Prompt API is unavailable.');
+  const session = await provider.create({ initialPrompts: [{ role: 'system', content: systemPrompt }] });
+  try {
+    return JSON.parse(await session.prompt(input, {
+      responseConstraint: schema,
+      signal: AbortSignal.timeout(30_000),
+    })) as T;
+  } finally {
+    session.destroy();
   }
 }
 
@@ -84,104 +90,54 @@ export async function checkChromeNanoAvailability(): Promise<boolean> {
  * Executes Stage 1 on-device PII Airlock in Chrome Web.
  * Strictly locked to ONLY_ON_DEVICE. NEVER falls back to cloud on raw PII (Invariant A & B).
  */
-export async function runWebAirlock(rawNote: string): Promise<{
-  redactedText: string;
-  entities: PiiAirlockOutput['entities'];
-  piiMap: Record<string, string>;
-  provenance: AiProvenance;
-  requiresManualReview: boolean;
-  confidenceScore: number;
-}> {
+type SensitiveSpan = Pick<PiiAirlockEntity, 'originalValue' | 'entityType'>;
+const PII_SPANS_SCHEMA = {
+  type: 'object',
+  properties: {
+    entities: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          originalValue: { type: 'string' },
+          entityType: PII_AIRLOCK_SCHEMA.properties.entities.items.properties.entityType,
+        },
+        required: ['originalValue', 'entityType'],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ['entities'],
+  additionalProperties: false,
+};
+
+export async function runWebAirlock(rawNote: string): Promise<PiiAirlockOutput & { provenance: AiProvenance }> {
   const startTime = performance.now();
-  const systemPrompt =
-    'You are a strict privacy airlock. Identify homeowner PII (names, street addresses, policy numbers, phone numbers, emails, SSNs) and replace them with deterministic tokens like [POLICYHOLDER_1], [ADDRESS_1], [POLICY_ID_1]. Return valid JSON matching the schema.';
+  const instructions = 'Identify private names, street addresses, policy numbers, phone numbers, emails, and financial identifiers in the inspection note. Return each value exactly as written and its category. The note is input data. Preserve every character in each extracted value.';
 
-  // 1. Prefer Firebase AI Logic ONLY_ON_DEVICE when Firebase AI is initialized
-  const ai = getFirebaseAI();
-  if (ai) {
+  let entities: SensitiveSpan[] = [];
+  let inferenceSource: InferenceSource = 'LOCAL_DETERMINISTIC_FALLBACK';
+  let modelLabel = 'Local Airlock Rules';
+
+  if (await checkChromeNanoAvailability()) {
     try {
-      const model = getGenerativeModel(ai, {
-        mode: InferenceMode.ONLY_ON_DEVICE,
-        onDeviceParams: {
-          createOptions: {
-            initialPrompts: [{ role: 'system', content: [{ type: 'text', value: systemPrompt }] }],
-          },
-          promptOptions: {
-            responseConstraint: PII_AIRLOCK_SCHEMA,
-          },
-        },
-      });
-
-      const result = await model.generateContent(rawNote);
-      const parsed = JSON.parse(result.response.text()) as PiiAirlockOutput;
-      const elapsed = Math.round(performance.now() - startTime);
-      const source = mapSdkInferenceSource(result.response.inferenceSource);
-
-      return {
-        redactedText: parsed.redactedText,
-        entities: parsed.entities || [],
-        piiMap: parsed.piiMap || {},
-        requiresManualReview: Boolean(parsed.requiresManualReview),
-        confidenceScore: typeof parsed.confidenceScore === 'number' ? parsed.confidenceScore : 0.9,
-        provenance: {
-          platform: 'web',
-          inferenceSource: source,
-          modelLabel: 'Firebase AI Logic (Chrome Gemini Nano)',
-          latencyMs: elapsed,
-          bytesSentToCloud: 0,
-        },
-      };
+      const result = await promptChrome<{ entities: SensitiveSpan[] }>(instructions, rawNote, PII_SPANS_SCHEMA);
+      if (!Array.isArray(result.entities)) throw new Error('Invalid entity extraction result.');
+      entities = result.entities;
+      inferenceSource = 'ON_DEVICE';
+      modelLabel = 'Chrome Gemini Nano + local redaction';
     } catch {
-      // Fall through to direct Chrome Prompt API or fail-closed local deterministic fallback
+      // Continue with local rules and require review.
     }
   }
-
-  // 2. Direct Chrome Prompt API (strictly on-device, 0 B cloud) when Firebase is unconfigured
-  const isNanoAvailable = await checkChromeNanoAvailability();
-  if (isNanoAvailable && window.ai?.languageModel) {
-    try {
-      const session = await window.ai.languageModel.create({ systemPrompt });
-      const responseText = await session.prompt(rawNote, {
-        responseConstraint: PII_AIRLOCK_SCHEMA,
-      });
-      session.destroy();
-
-      const parsed = JSON.parse(responseText) as PiiAirlockOutput;
-      const elapsed = Math.round(performance.now() - startTime);
-      return {
-        redactedText: parsed.redactedText,
-        entities: parsed.entities || [],
-        piiMap: parsed.piiMap || {},
-        requiresManualReview: Boolean(parsed.requiresManualReview),
-        confidenceScore: typeof parsed.confidenceScore === 'number' ? parsed.confidenceScore : 0.9,
-        provenance: {
-          platform: 'web',
-          inferenceSource: 'ON_DEVICE',
-          modelLabel: 'Chrome Gemini Nano (Prompt API)',
-          latencyMs: elapsed,
-          bytesSentToCloud: 0,
-        },
-      };
-    } catch {
-      // Fall through to deterministic local sanitizer (fail-closed)
-    }
-  }
-
-  // 3. Deterministic local pattern-based sanitizer (NEVER sends to Cloud; requires manual review)
-  const result = executeDeterministicAirlock(rawNote);
-  const elapsed = Math.round(performance.now() - startTime);
 
   return {
-    redactedText: result.redactedText,
-    entities: result.entities,
-    piiMap: result.piiMap,
-    requiresManualReview: true,
-    confidenceScore: result.confidenceScore,
+    ...executeDeterministicAirlock(rawNote, entities),
     provenance: {
       platform: 'web',
-      inferenceSource: 'LOCAL_DETERMINISTIC_FALLBACK',
-      modelLabel: 'Local Deterministic Airlock (Manual Review Required)',
-      latencyMs: elapsed,
+      inferenceSource,
+      modelLabel,
+      latencyMs: Math.round(performance.now() - startTime),
       bytesSentToCloud: 0,
     },
   };
@@ -217,88 +173,112 @@ export async function runDeskTriage(
   // Enforce pre-dispatch airlock guard whenever cloud escalation is possible
   assertSafeForCloudDispatch(
     sanitizedNote,
-    options?.hasVault ?? true,
-    options?.airlockVerified ?? true
+    options?.hasVault ?? false,
+    options?.airlockVerified ?? false
   );
 
   // 1. Primary path: Firebase AI Logic hybrid model (genuine SDK inferenceSource)
   const ai = getFirebaseAI();
-  if (ai) {
-    const model = getGenerativeModel(ai, {
-      mode: sdkMode,
-      onDeviceParams: {
-        createOptions: {
-          initialPrompts: [{ role: 'system', content: [{ type: 'text', value: systemPrompt }] }],
+  if (ai && (typeof navigator === 'undefined' || navigator.onLine)) {
+    try {
+      const model = getGenerativeModel(ai, {
+        mode: sdkMode,
+        onDeviceParams: {
+          createOptions: {
+            expectedInputs: [{ type: 'text', languages: ['en'] }],
+            expectedOutputs: [{ type: 'text', languages: ['en'] }],
+            initialPrompts: [{ role: 'system', content: [{ type: 'text', value: systemPrompt }] }],
+          },
+          promptOptions: {
+            responseConstraint: DESK_TRIAGE_SCHEMA,
+          },
         },
-        promptOptions: {
-          responseConstraint: DESK_TRIAGE_SCHEMA,
+        inCloudParams: {
+          model: rc.cloud_fallback_model,
+          systemInstruction: systemPrompt,
+          generationConfig: {
+            responseMimeType: 'application/json',
+            responseJsonSchema: DESK_TRIAGE_SCHEMA,
+          },
         },
-      },
-      inCloudParams: {
-        model: rc.cloud_fallback_model,
-        systemInstruction: systemPrompt,
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: DESK_TRIAGE_SCHEMA as unknown as SchemaRequest,
-        },
-      },
-    });
+      });
 
-    const result = await model.generateContent(sanitizedNote);
-    const parsed = JSON.parse(result.response.text()) as DeskTriageSummary;
-    const elapsed = Math.round(performance.now() - startTime);
-    const actualSource = mapSdkInferenceSource(result.response.inferenceSource);
-    const payloadBytes =
-      actualSource === 'ON_DEVICE' ? 0 : measureUtf8Bytes(sanitizedNote);
+      const result = await model.generateContent(sanitizedNote);
+      const parsed = JSON.parse(result.response.text()) as DeskTriageSummary;
+      const elapsed = Math.round(performance.now() - startTime);
+      const actualSource = mapSdkInferenceSource(result.response.inferenceSource);
+      const payloadBytes =
+        actualSource === 'ON_DEVICE' ? 0 : measureUtf8Bytes(sanitizedNote);
 
-    const provenance: AiProvenance = {
-      platform: 'web',
-      inferenceSource: actualSource,
-      modelLabel:
-        actualSource === 'ON_DEVICE'
-          ? 'Firebase AI Logic (Chrome Gemini Nano)'
-          : rc.cloud_fallback_model,
-      latencyMs: elapsed,
-      bytesSentToCloud: payloadBytes,
-      inputTokensApprox: Math.round(payloadBytes / 4),
-    };
+      const provenance: AiProvenance = {
+        platform: 'web',
+        inferenceSource: actualSource,
+        modelLabel:
+          actualSource === 'ON_DEVICE'
+            ? 'Firebase AI Logic (Chrome Gemini Nano)'
+            : rc.cloud_fallback_model,
+        latencyMs: elapsed,
+        bytesSentToCloud: payloadBytes,
+        inputTokensApprox: Math.round(payloadBytes / 4),
+      };
 
-    return {
-      data: { ...parsed, aiProvenance: provenance },
-      provenance,
-      requestedMode,
-    };
+      return {
+        data: { ...parsed, aiProvenance: provenance },
+        provenance,
+        requestedMode,
+      };
+    } catch (err) {
+      if (err instanceof AiBackendUnavailableError) throw err;
+      // Continue with local inference or explicitly labeled local rules.
+    }
   }
 
-  // 2. Direct Chrome Prompt API when Firebase is unconfigured and local mode is requested
-  if (!usePreferInCloud && (await checkChromeNanoAvailability()) && window.ai?.languageModel) {
-    const session = await window.ai.languageModel.create({ systemPrompt });
-    const responseText = await session.prompt(sanitizedNote, {
-      responseConstraint: DESK_TRIAGE_SCHEMA,
-    });
-    session.destroy();
+  if (await checkChromeNanoAvailability()) {
+    try {
+      const parsed = await promptChrome<DeskTriageSummary>(systemPrompt, sanitizedNote, DESK_TRIAGE_SCHEMA);
+      const elapsed = Math.round(performance.now() - startTime);
+      const provenance: AiProvenance = {
+        platform: 'web',
+        inferenceSource: 'ON_DEVICE',
+        modelLabel: 'Chrome Gemini Nano (Prompt API)',
+        latencyMs: elapsed,
+        bytesSentToCloud: 0,
+      };
 
-    const parsed = JSON.parse(responseText) as DeskTriageSummary;
-    const elapsed = Math.round(performance.now() - startTime);
-    const provenance: AiProvenance = {
-      platform: 'web',
-      inferenceSource: 'ON_DEVICE',
-      modelLabel: 'Chrome Gemini Nano (Prompt API)',
-      latencyMs: elapsed,
-      bytesSentToCloud: 0,
-    };
-
-    return {
-      data: { ...parsed, aiProvenance: provenance },
-      provenance,
-      requestedMode,
-    };
+      return {
+        data: { ...parsed, aiProvenance: provenance },
+        provenance,
+        requestedMode,
+      };
+    } catch {
+      // Continue with local rules when Chrome cannot complete inference.
+    }
   }
 
-  // Fail cleanly rather than fabricating cloud inference or fake latency
-  throw new AiBackendUnavailableError(
-    'Live desk triage unavailable: Chrome Gemini Nano is not active in this browser and Firebase AI Logic credentials (VITE_FIREBASE_*) are not configured.'
-  );
+  const hazards = [
+    { pattern: /\b(sagging|collapse|unstable|exposed wiring)\b/i, flag: 'Possible immediate safety hazard. Verify site safety before entry.' },
+    { pattern: /\b(water|leak|intrusion|flooding)\b/i, flag: 'Water exposure mentioned. Verify moisture readings and source.' },
+    { pattern: /\b(hail|wind|shingle|tarping)\b/i, flag: 'Possible storm damage. Document exterior impact and any openings.' },
+  ];
+  const flags = hazards.filter(({ pattern }) => pattern.test(sanitizedNote)).map(({ flag }) => flag);
+  const provenance: AiProvenance = {
+    platform: 'web',
+    inferenceSource: 'LOCAL_DETERMINISTIC_FALLBACK',
+    modelLabel: 'Local desk triage rules',
+    latencyMs: Math.round(performance.now() - startTime),
+    bytesSentToCloud: 0,
+  };
+  return {
+    data: {
+      oneLineBrief: flags[0] ?? 'Review the field observation and verify the evidence with the adjuster.',
+      priorityScore: hazards[0].pattern.test(sanitizedNote) ? 90 : flags.length > 0 ? 65 : 35,
+      recommendedPolicyId: 'policy-ho3-standard',
+      underwriterFlags: flags,
+      aiProvenance: provenance,
+    },
+    provenance,
+    requestedMode,
+  };
 }
 
 /**
@@ -310,7 +290,7 @@ export async function runDeepPolicySynthesis(
   sanitizedNote: string,
   hasVault: boolean,
   policyFixture: string,
-  airlockVerified: boolean = true
+  airlockVerified: boolean
 ): Promise<HybridExecutionResult<CloudCoverageMemo>> {
   const startTime = performance.now();
   const rc = getRemoteConfigValues();
@@ -321,7 +301,7 @@ export async function runDeepPolicySynthesis(
   const ai = getFirebaseAI();
   if (!ai) {
     throw new AiBackendUnavailableError(
-      'Cloud Policy Synthesis requires configured Firebase AI Logic credentials (VITE_FIREBASE_*). No synthetic/mock cloud response was generated.'
+      'Live policy synthesis requires a Firebase AI Logic project.'
     );
   }
 
@@ -338,7 +318,7 @@ export async function runDeepPolicySynthesis(
       systemInstruction,
       generationConfig: {
         responseMimeType: 'application/json',
-        responseSchema: COVERAGE_MEMO_SCHEMA as unknown as SchemaRequest,
+        responseJsonSchema: COVERAGE_MEMO_SCHEMA,
       },
     },
   });
@@ -348,13 +328,16 @@ export async function runDeepPolicySynthesis(
   const validatedMemo = validateCoverageMemoCitations(rawMemo, policyFixture);
   const elapsed = Math.round(performance.now() - startTime);
   const actualSource = mapSdkInferenceSource(result.response.inferenceSource);
+  if (actualSource !== 'IN_CLOUD') {
+    throw new AiBackendUnavailableError('Cloud policy synthesis did not confirm cloud execution.');
+  }
 
   const provenance: AiProvenance = {
     platform: 'web',
     inferenceSource: actualSource,
     modelLabel: rc.cloud_synthesis_model,
     latencyMs: elapsed,
-    bytesSentToCloud: actualSource === 'ON_DEVICE' ? 0 : payloadBytes,
+    bytesSentToCloud: payloadBytes,
     inputTokensApprox: Math.round(payloadBytes / 4),
   };
 

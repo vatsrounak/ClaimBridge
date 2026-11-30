@@ -5,6 +5,7 @@ import {
   getBoolean,
   getNumber,
 } from 'firebase/remote-config';
+import { getFirebaseApp, usesFirebaseEmulators } from './init.ts';
 
 export interface RemoteConfigValues {
   routing_field_triage_mode: 'prefer_on_device' | 'prefer_in_cloud';
@@ -17,8 +18,8 @@ export interface RemoteConfigValues {
 export const BUNDLED_REMOTE_CONFIG_DEFAULTS: RemoteConfigValues = {
   routing_field_triage_mode: 'prefer_on_device',
   enforce_local_pii_airlock: true,
-  cloud_synthesis_model: 'gemini-3.8-flash',
-  cloud_fallback_model: 'gemini-3.8-flash',
+  cloud_synthesis_model: 'gemini-3.5-flash-lite',
+  cloud_fallback_model: 'gemini-3.5-flash-lite',
   cloud_escalation_char_threshold: 6000,
 };
 
@@ -26,7 +27,7 @@ let currentConfig: RemoteConfigValues = { ...BUNDLED_REMOTE_CONFIG_DEFAULTS };
 
 /**
  * Fetches and activates live Firebase Remote Config parameters when Firebase is configured.
- * Falls back cleanly to bundled defaults (pinned to gemini-3.8-flash) when offline or unconfigured.
+ * Falls back cleanly to bundled defaults (pinned to gemini-3.5-flash-lite) when offline or unconfigured.
  */
 export async function refreshRemoteConfig(): Promise<RemoteConfigValues> {
   if (typeof window === 'undefined') {
@@ -34,7 +35,7 @@ export async function refreshRemoteConfig(): Promise<RemoteConfigValues> {
   }
 
   try {
-    const { getFirebaseApp } = await import('./init.ts');
+    if (usesFirebaseEmulators) return currentConfig;
     const app = getFirebaseApp();
     if (!app) {
       return currentConfig;

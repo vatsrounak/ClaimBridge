@@ -43,7 +43,7 @@ export const HybridTelemetryDrawer: FC<HybridTelemetryDrawerProps> = ({
       case 'LOCAL_DETERMINISTIC_FALLBACK':
         return (
           <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-            LOCAL_REGEX
+            LOCAL RULES
           </span>
         );
     }
@@ -107,7 +107,7 @@ export const HybridTelemetryDrawer: FC<HybridTelemetryDrawerProps> = ({
                   <th className="py-2 px-3">Inference Source</th>
                   <th className="py-2 px-3">Model</th>
                   <th className="py-2 px-3 text-right">Latency</th>
-                  <th className="py-2 px-3 text-right">Payload to Cloud</th>
+                  <th className="py-2 px-3 text-right">AI Input to Cloud</th>
                   <th className="py-2 px-3 text-right">Shielded PII</th>
                 </tr>
               </thead>

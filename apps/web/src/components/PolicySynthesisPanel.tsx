@@ -1,5 +1,7 @@
 import type { FC } from 'react';
 import type { CloudCoverageMemo } from '../types.ts';
+import { findPolicyExcerpt } from '../ai/citationValidator.ts';
+import { POLICY_HO3_FULL_TEXT } from '../data/policyHo3.ts';
 import {
   FileCheck,
   CheckCircle2,
@@ -117,11 +119,13 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
           HO-3 Policy Clause Citations
         </h3>
         <div className="space-y-2.5">
-          {memo.clauseCitations.map((citation, idx) => (
+          {memo.clauseCitations.map((citation, idx) => {
+            const excerpt = findPolicyExcerpt(citation.section, POLICY_HO3_FULL_TEXT);
+            return (
             <div
               key={idx}
               className={`p-3.5 rounded-lg bg-slate-950 border space-y-2 ${
-                citation.verificationStatus === 'UNVERIFIED_CITATION'
+                !excerpt
                   ? 'border-red-500/40'
                   : 'border-slate-800/80'
               }`}
@@ -136,13 +140,13 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  {citation.verificationStatus === 'UNVERIFIED_CITATION' && (
+                  {!excerpt && (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30 flex items-center gap-1">
                       <AlertTriangle className="w-3 h-3" />
                       UNVERIFIED_CITATION
                     </span>
                   )}
-                  {citation.verificationStatus === 'VERIFIED' && (
+                  {excerpt && (
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
                       FIXTURE VERIFIED
                     </span>
@@ -150,11 +154,18 @@ export const PolicySynthesisPanel: FC<PolicySynthesisPanelProps> = ({
                   {getCitationStatusBadge(citation.status)}
                 </div>
               </div>
+              {excerpt && (
+                <blockquote className="border-l-2 border-cyan-800 pl-3 text-xs leading-relaxed text-slate-300">
+                  <p className="mb-1 font-semibold">{excerpt.heading}</p>
+                  <p>{excerpt.text}</p>
+                </blockquote>
+              )}
               <p className="text-xs text-slate-400 leading-relaxed font-sans">
                 {citation.relevance}
               </p>
             </div>
-          ))}
+            );
+          })}
         </div>
       </div>
 

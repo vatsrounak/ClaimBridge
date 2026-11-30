@@ -5,7 +5,6 @@ import { KeyRound, Check, X, ShieldAlert } from 'lucide-react';
 interface PassphraseModalProps {
   isOpen: boolean;
   onClose: () => void;
-  currentPassphrase: string;
   onSavePassphrase: (passphrase: string) => void;
   error?: string | null;
 }
@@ -13,11 +12,10 @@ interface PassphraseModalProps {
 export const PassphraseModal: FC<PassphraseModalProps> = ({
   isOpen,
   onClose,
-  currentPassphrase,
   onSavePassphrase,
   error,
 }) => {
-  const [inputPass, setInputPass] = useState(currentPassphrase);
+  const [inputPass, setInputPass] = useState('');
 
   if (!isOpen) return null;
 
@@ -28,14 +26,14 @@ export const PassphraseModal: FC<PassphraseModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="bg-slate-900 border border-slate-800 rounded-xl max-w-md w-full shadow-2xl overflow-hidden">
+      <div role="dialog" aria-modal="true" aria-labelledby="vault-dialog-title" className="bg-slate-900 border border-slate-800 rounded-xl max-w-md w-full shadow-2xl overflow-hidden">
         <div className="p-6">
           <div className="flex items-center justify-between pb-4 border-b border-slate-800">
             <div className="flex items-center gap-2.5 text-white font-semibold">
               <KeyRound className="w-5 h-5 text-blue-400" />
-              <span>Workspace Encryption Passphrase</span>
+              <span id="vault-dialog-title">Workspace Encryption Passphrase</span>
             </div>
-            <button onClick={onClose} className="text-slate-400 hover:text-white">
+            <button aria-label="Close vault dialog" onClick={onClose} className="text-slate-400 hover:text-white">
               <X className="w-5 h-5" />
             </button>
           </div>
@@ -48,11 +46,12 @@ export const PassphraseModal: FC<PassphraseModalProps> = ({
             </p>
 
             <div>
-              <label className="block text-xs font-medium text-slate-300 mb-1">
+              <label htmlFor="vault-passphrase" className="block text-xs font-medium text-slate-300 mb-1">
                 Workspace Passphrase
               </label>
               <input
-                type="text"
+                id="vault-passphrase"
+                type="password"
                 value={inputPass}
                 onChange={(e) => setInputPass(e.target.value)}
                 placeholder="Enter passphrase (e.g. STORM-2026-VAULT)"

@@ -1,41 +1,60 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, signInAnonymously, type Auth, type User } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, signInAnonymously, type Auth, type User } from 'firebase/auth';
 import {
   initializeFirestore,
+  connectFirestoreEmulator,
   getFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import {
+  CustomProvider,
   initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
   ReCaptchaV3Provider,
   type AppCheck,
 } from 'firebase/app-check';
 import { getAI, GoogleAIBackend, type AI } from 'firebase/ai';
 
-const env = typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : ({} as Record<string, string | undefined>);
+const isBrowser = typeof window !== 'undefined';
+const isLoopback = isBrowser && ['localhost', '127.0.0.1'].includes(window.location.hostname);
+export const usesFirebaseEmulators = isLoopback && import.meta.env.DEV &&
+  import.meta.env.VITE_FIREBASE_EMULATORS === 'true';
+const debugToken = isLoopback && import.meta.env.DEV
+  ? import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN : undefined;
+const enterpriseKey = isBrowser ? readSiteKey(import.meta.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY) : '';
+const v3Key = isBrowser ? readSiteKey(import.meta.env.VITE_RECAPTCHA_SITE_KEY) : '';
 
-const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY || '',
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: env.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: env.VITE_FIREBASE_APP_ID || '',
-};
+function readSiteKey(value?: string): string {
+  return value && !value.startsWith('your_recaptcha_') ? value : '';
+}
+
+const firebaseConfig = usesFirebaseEmulators ? {
+  apiKey: 'local-emulator-key',
+  projectId: 'demo-claimbridge',
+  appId: '1:1234567890:web:0000000000000000',
+} : isBrowser ? {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+} : {};
 
 let app: FirebaseApp | null = null;
 let auth: Auth | null = null;
 let db: Firestore | null = null;
 let ai: AI | null = null;
 let appCheckInstance: AppCheck | null = null;
+let signInRequest: Promise<User | null> | null = null;
 
 /**
- * Returns true only when real Firebase web credentials are present in Vite env vars.
+ * Returns whether the Firebase emulator or a Firebase web app is configured.
  */
 export function isFirebaseConfigured(): boolean {
-  return Boolean(
+  return usesFirebaseEmulators || Boolean(
     firebaseConfig.apiKey &&
       !firebaseConfig.apiKey.includes('your_api_key') &&
       firebaseConfig.apiKey !== 'demo-api-key' &&
@@ -52,27 +71,32 @@ export function getFirebaseApp(): FirebaseApp | null {
   if (!app) {
     const existing = getApps();
     app = existing.length > 0 ? existing[0] : initializeApp(firebaseConfig);
-    initAppCheckIfConfigured(app);
+    if (!usesFirebaseEmulators) initAppCheckIfConfigured(app);
   }
   return app;
 }
 
 function initAppCheckIfConfigured(firebaseApp: FirebaseApp): void {
-  if (appCheckInstance || typeof window === 'undefined') {
-    return;
-  }
+  if (appCheckInstance || !isBrowser) return;
 
-  const debugToken = env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN;
+  let provider: Parameters<typeof initializeAppCheck>[1]['provider'] | undefined;
   if (debugToken) {
     (self as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN =
       debugToken === 'true' ? true : debugToken;
+    // The SDK exchanges the private debug token directly in debug mode.
+    provider = new CustomProvider({
+      getToken: async () => { throw new Error('Firebase App Check debug mode was not activated.'); },
+    });
+  } else if (enterpriseKey) {
+    provider = new ReCaptchaEnterpriseProvider(enterpriseKey);
+  } else if (v3Key) {
+    provider = new ReCaptchaV3Provider(v3Key);
   }
 
-  const siteKey = env.VITE_RECAPTCHA_SITE_KEY;
-  if (siteKey && !siteKey.includes('your_recaptcha')) {
+  if (provider) {
     try {
       appCheckInstance = initializeAppCheck(firebaseApp, {
-        provider: new ReCaptchaV3Provider(siteKey),
+        provider,
         isTokenAutoRefreshEnabled: true,
       });
     } catch (err) {
@@ -86,6 +110,7 @@ export function getFirebaseAuth(): Auth | null {
   if (!firebaseApp) return null;
   if (!auth) {
     auth = getAuth(firebaseApp);
+    if (usesFirebaseEmulators) connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
   }
   return auth;
 }
@@ -95,7 +120,7 @@ export function getFirebaseDb(): Firestore | null {
   if (!firebaseApp) return null;
   if (!db) {
     try {
-      db = initializeFirestore(firebaseApp, {
+      db = initializeFirestore(firebaseApp, usesFirebaseEmulators ? {} : {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
@@ -103,17 +128,23 @@ export function getFirebaseDb(): Firestore | null {
     } catch {
       db = getFirestore(firebaseApp);
     }
+    if (usesFirebaseEmulators) connectFirestoreEmulator(db, '127.0.0.1', 8080);
   }
   return db;
 }
 
 export function getFirebaseAI(): AI | null {
+  if (!isCloudAiConfigured()) return null;
   const firebaseApp = getFirebaseApp();
-  if (!firebaseApp) return null;
+  if (!firebaseApp || !appCheckInstance) return null;
   if (!ai) {
     ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
   }
   return ai;
+}
+
+export function isCloudAiConfigured(): boolean {
+  return isFirebaseConfigured() && !usesFirebaseEmulators && Boolean(debugToken || enterpriseKey || v3Key);
 }
 
 /**
@@ -122,14 +153,11 @@ export function getFirebaseAI(): AI | null {
 export async function initializeAnonymousAuth(): Promise<User | null> {
   const authInstance = getFirebaseAuth();
   if (!authInstance) return null;
+  await authInstance.authStateReady();
   if (authInstance.currentUser) {
     return authInstance.currentUser;
   }
-  try {
-    const credential = await signInAnonymously(authInstance);
-    return credential.user;
-  } catch (err) {
-    console.warn('Anonymous auth failed:', err);
-    return null;
-  }
+  signInRequest ??= signInAnonymously(authInstance).then(({ user }) => user).catch(() => null)
+    .finally(() => { signInRequest = null; });
+  return signInRequest;
 }

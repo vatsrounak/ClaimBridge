@@ -24,7 +24,9 @@ import type {
   EncryptedPiiVault,
   TelemetryEvent,
 } from '../types.ts';
+import { assertSafeForCloudDispatch } from '../ai/policyRouter.ts';
 
+const DEMO_PASSPHRASE = 'STORM-2026-VAULT';
 const SAMPLE_FIELD_NOTES = [
   {
     title: 'Hail Storm Roof Impact',
@@ -44,13 +46,11 @@ const SAMPLE_FIELD_NOTES = [
 ];
 
 interface WebAirlockSandboxProps {
-  passphrase: string;
   onPromoteClaim: (claim: Claim) => void;
   onRecordTelemetry: (event: TelemetryEvent) => void;
 }
 
 export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
-  passphrase,
   onPromoteClaim,
   onRecordTelemetry,
 }) => {
@@ -62,16 +62,26 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
   const [extractedMap, setExtractedMap] = useState<Record<string, string> | null>(null);
   const [vault, setVault] = useState<EncryptedPiiVault | null>(null);
   const [airlockProvenance, setAirlockProvenance] = useState<AiProvenance | null>(null);
-  const [requiresManualReview, setRequiresManualReview] = useState<boolean>(false);
   const [manualReviewConfirmed, setManualReviewConfirmed] = useState<boolean>(false);
   const [rehydratedOutput, setRehydratedOutput] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'redacted' | 'map' | 'vault' | 'rehydrate'>('redacted');
-  const [testPassphrase, setTestPassphrase] = useState<string>(passphrase);
+  const [testPassphrase, setTestPassphrase] = useState('');
   const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [airlockError, setAirlockError] = useState<string | null>(null);
+  const isSyntheticSample = SAMPLE_FIELD_NOTES.some((sample) => sample.rawText === inputText);
+  const [previewPassphrase, setPreviewPassphrase] = useState('');
 
   useEffect(() => {
     checkChromeNanoAvailability().then(setIsNanoAvailable);
   }, []);
+
+  const updateNote = (note: string) => {
+    setInputText(note);
+    setVault(null);
+    setManualReviewConfirmed(false);
+    setRehydratedOutput(null);
+    setAirlockError(null);
+  };
 
   const handleRunAirlock = async () => {
     setIsRunning(true);
@@ -79,26 +89,26 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
     setExtractedMap(null);
     setVault(null);
     setAirlockProvenance(null);
-    setRequiresManualReview(false);
     setManualReviewConfirmed(false);
     setRehydratedOutput(null);
     setDecryptError(null);
+    setAirlockError(null);
 
     try {
       const airlockResult = await runWebAirlock(inputText);
       setRedactedText(airlockResult.redactedText);
       setExtractedMap(airlockResult.piiMap);
       setAirlockProvenance(airlockResult.provenance);
-      setRequiresManualReview(airlockResult.requiresManualReview);
-
+      const encryptionPassphrase = isSyntheticSample ? DEMO_PASSPHRASE : previewPassphrase;
       const encryptedVault = await encryptPiiMap(
         airlockResult.piiMap,
-        passphrase || 'STORM-2026-VAULT'
+        encryptionPassphrase
       );
       setVault(encryptedVault);
+      setTestPassphrase(isSyntheticSample ? DEMO_PASSPHRASE : '');
 
-      onRecordTelemetry({
-        id: `tel_${Date.now()}`,
+      if (isSyntheticSample) onRecordTelemetry({
+        id: `tel_${crypto.randomUUID()}`,
         timestamp: new Date().toISOString(),
         platform: 'web',
         stage: 'airlock',
@@ -109,8 +119,8 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
         bytesSentToCloud: 0,
         piiEntitiesShielded: Object.keys(airlockResult.piiMap).length,
       });
-    } catch (err) {
-      console.error('Airlock failed:', err);
+    } catch {
+      setAirlockError('The local airlock could not prepare a vault. Try again.');
     } finally {
       setIsRunning(false);
     }
@@ -132,15 +142,26 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
   };
 
   const canPromote = Boolean(
-    redactedText &&
+    isSyntheticSample && redactedText &&
       vault &&
       airlockProvenance &&
-      (!requiresManualReview || manualReviewConfirmed)
+      manualReviewConfirmed
   );
 
   const handlePromoteToQueue = () => {
     if (!canPromote || !redactedText || !vault || !airlockProvenance) return;
-    const newClaimId = `clm_web_${Date.now().toString().slice(-6)}`;
+    try {
+      assertSafeForCloudDispatch(redactedText, true, manualReviewConfirmed);
+      const originals = Object.values(extractedMap ?? {});
+      if (originals.some((value) => value.trim() && redactedText.toLowerCase().includes(value.toLowerCase()))) {
+        setAirlockError('A detected entity remains in the redacted note. Queue promotion is blocked.');
+        return;
+      }
+    } catch {
+      setAirlockError('Unredacted identifiers were still detected. Queue promotion is blocked.');
+      return;
+    }
+    const newClaimId = `clm_web_${crypto.randomUUID().slice(0, 12)}`;
     const newClaim: Claim = {
       claimId: newClaimId,
       workspaceId: 'demo-storm-nov2026',
@@ -150,26 +171,9 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
       updatedAt: new Date().toISOString(),
       status: 'triaged_offline',
       sanitizedNote: redactedText,
-      airlockVerified: !requiresManualReview || manualReviewConfirmed,
-      requiresManualReview,
+      airlockVerified: true,
+      requiresManualReview: false,
       encryptedPiiVault: vault,
-      fieldTriage: {
-        perilCategory: 'wind_hail',
-        severity: 'high',
-        affectedAreas: [
-          {
-            room: 'Exterior Structure',
-            element: 'Roof & Siding Assembly',
-            observation: 'Captured via Web Airlock Sandbox; ready for desk triage.',
-          },
-        ],
-        missingEvidenceNudges: [
-          'Verify attic moisture penetration with calibrated probe',
-          'Document boundary perimeter fence line damage',
-        ],
-        estimatedUrgencyHours: 24,
-        aiProvenance: airlockProvenance,
-      },
     };
 
     onPromoteClaim(newClaim);
@@ -213,7 +217,8 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
           {SAMPLE_FIELD_NOTES.map((sample, idx) => (
             <button
               key={idx}
-              onClick={() => setInputText(sample.rawText)}
+              onClick={() => updateNote(sample.rawText)}
+              disabled={isRunning}
               className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium border border-slate-700 transition-all"
             >
               {sample.title}
@@ -235,7 +240,8 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
 
         <textarea
           value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
+          onChange={(e) => updateNote(e.target.value)}
+          disabled={isRunning}
           rows={4}
           className="w-full bg-slate-950 border border-slate-800 rounded-lg p-3 text-xs text-white font-mono leading-relaxed focus:outline-none focus:border-cyan-500 transition-colors"
           placeholder="Enter raw field observation notes containing homeowner names, addresses, phones..."
@@ -243,17 +249,25 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
 
         <div className="flex items-center justify-between pt-2">
           <div className="text-xs text-slate-400">
-            Passphrase for Vault: <code className="text-cyan-300 font-mono">{passphrase || 'STORM-2026-VAULT'}</code>
+            {isSyntheticSample
+              ? <>Synthetic sample key <code className="text-cyan-300 font-mono">{DEMO_PASSPHRASE}</code></>
+              : <label className="block">
+                  Local preview passphrase
+                  <input type="password" value={previewPassphrase} onChange={(event) => setPreviewPassphrase(event.target.value)}
+                    disabled={isRunning} className="ml-2 rounded border border-slate-700 bg-slate-950 px-2 py-1" />
+                </label>}
           </div>
           <button
             onClick={handleRunAirlock}
-            disabled={isRunning || !inputText.trim()}
+            disabled={isRunning || !inputText.trim() || (!isSyntheticSample && !previewPassphrase.trim())}
             className="px-5 py-2.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-lg shadow-cyan-500/20 flex items-center gap-2 transition-all disabled:opacity-50"
           >
             <Shield className="w-4 h-4 text-white" />
             {isRunning ? 'Processing On-Device...' : 'Execute On-Device Airlock'}
           </button>
         </div>
+        {!isSyntheticSample && <p className="text-xs text-slate-400">Custom notes stay in this browser preview. Use a synthetic sample for the shared demo queue.</p>}
+        {airlockError && <p role="alert" className="text-xs text-rose-300">{airlockError}</p>}
       </div>
 
       {vault && (
@@ -310,14 +324,14 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
             </div>
           </div>
 
-          {requiresManualReview && (
+          {isSyntheticSample && (
             <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
                 <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
                 <span>Fail-Closed Privacy Gate: Manual Review Required Before Queue Promotion</span>
               </div>
               <p className="text-[11px] text-amber-200/80 leading-relaxed">
-                Deterministic pattern matching alone cannot guarantee zero PII leakage on arbitrary text. Review the sanitized text above and confirm no homeowner PII remains before promoting this claim.
+                Review the proposed redaction and confirm that it contains no homeowner PII before adding the claim to the shared demo.
               </p>
               <label className="flex items-center gap-2 text-xs text-white cursor-pointer select-none">
                 <input
@@ -413,14 +427,14 @@ export const WebAirlockSandbox: FC<WebAirlockSandboxProps> = ({
           )}
 
           <div className="pt-3 border-t border-slate-800 flex justify-end">
-            <button
+            {isSyntheticSample && <button
               onClick={handlePromoteToQueue}
               disabled={!canPromote}
               className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-lg shadow-blue-500/20 flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
             >
               <span>Promote to Active Claims Queue</span>
               <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            </button>}
           </div>
         </div>
       )}

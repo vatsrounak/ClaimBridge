@@ -20,6 +20,8 @@ import { rehydrateText } from '../crypto/piiVault.ts';
 
 interface ClaimDetailWorkspaceProps {
   claim: Claim;
+  origin: 'starter' | 'synced' | 'local';
+  cloudAiConfigured: boolean;
   isVaultUnlocked: boolean;
   unlockedPiiMap: Record<string, string> | null;
   onOpenPassphraseModal: () => void;
@@ -33,6 +35,8 @@ interface ClaimDetailWorkspaceProps {
 
 export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
   claim,
+  origin,
+  cloudAiConfigured,
   isVaultUnlocked,
   unlockedPiiMap,
   onOpenPassphraseModal,
@@ -72,7 +76,10 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
                 Workspace: {claim.workspaceId}
               </span>
               <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-300">
-                Source: {claim.sourcePlatform === 'ios' ? 'iPhone 17 (Apple Intelligence)' : 'Chrome Web'}
+                {claim.sourcePlatform === 'ios' ? 'iOS Field App' : 'Chrome Web'}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-slate-800 text-slate-300">
+                {origin === 'starter' ? 'Starter sample' : origin === 'synced' ? 'Received from Firestore' : 'Local claim'}
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
@@ -82,7 +89,7 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {!claim.deskTriage && (
+            {(!claim.deskTriage || origin === 'starter') && (
               <button
                 onClick={() => onRunDeskTriage(claim.claimId)}
                 disabled={isProcessingTriage || !claim.airlockVerified}
@@ -93,7 +100,7 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
               </button>
             )}
 
-            {!claim.coverageAnalysis && (
+            {cloudAiConfigured && (!claim.coverageAnalysis || origin === 'starter') && (
               <button
                 onClick={() => onRunPolicySynthesis(claim.claimId)}
                 disabled={isProcessingSynthesis || !claim.airlockVerified || !isOnline}
@@ -132,9 +139,18 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
           {claim.fieldTriage?.aiProvenance && (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
               <Cpu className="w-3.5 h-3.5 text-purple-400" />
-              <span>Inference Source:</span>
+              <span>Field triage:</span>
               <strong className="text-purple-300">
                 {claim.fieldTriage.aiProvenance.inferenceSource} ({claim.fieldTriage.aiProvenance.modelLabel})
+              </strong>
+            </div>
+          )}
+          {claim.deskTriage?.aiProvenance && (
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300">
+              <Cpu className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Desk triage:</span>
+              <strong className="text-cyan-300">
+                {claim.deskTriage.aiProvenance.modelLabel} · {claim.deskTriage.aiProvenance.latencyMs} ms · {claim.deskTriage.aiProvenance.bytesSentToCloud} B AI input to cloud
               </strong>
             </div>
           )}
@@ -339,8 +355,11 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
             Cloud Policy Synthesis Pending
           </h3>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Dispatch sanitized claim data to Cloud Gemini (<code className="text-cyan-400">gemini-3.8-flash</code>) to synthesize against the canonical HO-3 policy contract with client-side clause verification.
+            {cloudAiConfigured
+              ? 'Analyze the reviewed note against the sample HO-3 policy and check the returned citations.'
+              : 'Live Cloud Gemini requires Firebase AI Logic and App Check. Open a starter sample to see an example coverage memo.'}
           </p>
+          {cloudAiConfigured && (
           <button
             onClick={() => onRunPolicySynthesis(claim.claimId)}
             disabled={isProcessingSynthesis || !claim.airlockVerified || !isOnline}
@@ -349,6 +368,7 @@ export const ClaimDetailWorkspace: React.FC<ClaimDetailWorkspaceProps> = ({
             <Sparkles className="w-4 h-4 text-white" />
             {isProcessingSynthesis ? 'Synthesizing HO-3 Policy...' : 'Run Deep Policy Synthesis'}
           </button>
+          )}
         </div>
       )}
     </div>

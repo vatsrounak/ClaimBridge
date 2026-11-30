@@ -19,7 +19,7 @@ export class PolicyRoutingViolationError extends Error {
 export function assertSafeForCloudDispatch(
   text: string,
   vaultExists: boolean,
-  airlockVerified: boolean = true
+  airlockVerified: boolean
 ): void {
   if (!vaultExists) {
     throw new PolicyRoutingViolationError(

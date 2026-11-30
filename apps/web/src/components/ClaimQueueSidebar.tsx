@@ -201,7 +201,7 @@ export const ClaimQueueSidebar: FC<ClaimQueueSidebarProps> = ({
                   <div className="flex items-center gap-1.5">
                     {claim.sourcePlatform === 'ios' ? (
                       <span
-                        title="Captured on iPhone 17 (Apple Intelligence on-device)"
+                        title="iOS Field App"
                         className="flex items-center text-slate-400 text-xs"
                       >
                         <Smartphone className="w-3.5 h-3.5 text-purple-400" />
